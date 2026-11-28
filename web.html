@@ -936,7 +936,9 @@
   function graficoDispersion(el, o) {
     const W = Math.max(320, el.clientWidth), H = 240, m = { l: 62, r: 14, t: 12, b: 34 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
-    const maxX = niceMax(Math.max(...o.puntos.map(p => p.x), 1)), maxY = niceMax(Math.max(...o.puntos.map(p => p.y), 1));
+    // tope ajustado (múltiplo de media potencia de 10) para no dejar medio gráfico vacío
+    const tope = v => { const u = 10 ** Math.floor(Math.log10(Math.max(v, 1))) / 2; return Math.ceil(v * 1.05 / u) * u; };
+    const maxX = tope(Math.max(...o.puntos.map(p => p.x), 1)), maxY = tope(Math.max(...o.puntos.map(p => p.y), 1));
     const X = v => m.l + (v / maxX) * iw, Y = v => m.t + ih - (v / maxY) * ih;
     let g = "";
     for (let i = 0; i <= 4; i++) {
@@ -956,6 +958,68 @@
     const svg = el.querySelector("svg");
     svg.addEventListener("mousemove", ev => { const t = ev.target.closest("[data-i]"); if (!t) return ocultarTip(); mostrarTip(o.tip(o.puntos[+t.dataset.i]), ev); });
     svg.addEventListener("mouseleave", ocultarTip);
+  }
+
+  // Barras apiladas + una línea, en el MISMO eje (los dos en pesos).
+  // o: { cats, series:[{key,label,color}], linea:{label,color}, valor(i,key), valorLinea(i), enCurso(i), fmtY, fmtV }
+  function graficoBarrasLinea(el, o) {
+    const W = Math.max(320, el.clientWidth), H = 300, m = { l: 62, r: 96, t: 14, b: 26 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b, n = o.cats.length;
+    const tot = o.cats.map((_, i) => o.series.reduce((a, s) => a + Math.max(0, o.valor(i, s.key) || 0), 0));
+    const lin = o.cats.map((_, i) => o.valorLinea(i));
+    const max = niceMax(Math.max(...tot, ...lin.filter(v => v != null), 1));
+    const Y = v => m.t + ih - (v / max) * ih;
+    const band = iw / n, bw = Math.min(40, band * 0.62), cx = i => m.l + band * (i + 0.5);
+    let g = "";
+    for (let i = 0; i <= 4; i++) {
+      const v = (max / 4) * i, y = Y(v);
+      g += `<line class="${i ? "gl" : "ax"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(v)}</text>`;
+    }
+    const paso = Math.ceil(n / Math.max(1, Math.floor(iw / 46)));
+    let bands = "", segs = "";
+    o.cats.forEach((c, i) => {
+      bands += `<rect class="band" data-ci="${i}" x="${m.l + i * band}" y="${m.t}" width="${band}" height="${ih}"/>`;
+      if (i === n - 1 || (i % paso === 0 && n - 1 - i >= paso)) g += `<text x="${cx(i)}" y="${H - 8}" text-anchor="middle">${esc(c.corto || c.label)}</text>`;
+      const x0 = cx(i) - bw / 2, op = o.enCurso && o.enCurso(i) ? 0.4 : 1;
+      const vis = o.series.map(s => ({ s, v: Math.max(0, o.valor(i, s.key) || 0) })).filter(x => x.v > 0);
+      let acc = 0;
+      vis.forEach((x, j) => {
+        const yTop = Y(acc + x.v), yBot = Y(acc) - (j > 0 ? 2 : 0);  // 2px entre segmentos
+        acc += x.v;
+        const h = yBot - yTop; if (h <= 0.5) return;
+        const r = j === vis.length - 1 ? Math.min(4, h, bw / 2) : 0;
+        segs += `<path class="seg" data-ci="${i}" d="M${x0},${yBot}V${yTop + r}Q${x0},${yTop} ${x0 + r},${yTop}H${x0 + bw - r}Q${x0 + bw},${yTop} ${x0 + bw},${yTop + r}V${yBot}Z" fill="${x.s.color}" opacity="${op}"/>`;
+      });
+    });
+    // Línea de ventas (punteada en el tramo hacia el mes en curso) con puntos y etiqueta al final
+    let d = "", dCurso = "", pts = "", ult = null;
+    lin.forEach((v, i) => {
+      if (v == null) return;
+      const curso = o.enCurso && o.enCurso(i);
+      if (curso && ult) dCurso = `M${cx(ult.i)},${Y(ult.v)}L${cx(i)},${Y(v)}`;
+      else d += `${d ? "L" : "M"}${cx(i)},${Y(v)}`;
+      if (n <= 30) pts += `<circle cx="${cx(i)}" cy="${Y(v)}" r="3.5" fill="${o.linea.color}" stroke="var(--card)" stroke-width="2"${curso ? ' opacity=".5"' : ""}/>`;
+      ult = { i, v };
+    });
+    const linea = `<path d="${d}" fill="none" stroke="${o.linea.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`
+      + (dCurso ? `<path d="${dCurso}" fill="none" stroke="${o.linea.color}" stroke-width="2" stroke-dasharray="4,4" opacity=".6"/>` : "");
+    const lbl = ult ? `<text class="dl" x="${cx(ult.i) + 10}" y="${Y(ult.v) + 4}">${esc(o.linea.label)} ${o.fmtY(ult.v)}</text>` : "";
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${bands}${segs}${linea}${pts}${lbl}</svg>`;
+    const svg = el.querySelector("svg");
+    let on = null;
+    svg.addEventListener("mousemove", ev => {
+      const t = ev.target.closest("[data-ci]"); if (!t) { ocultarTip(); return; }
+      const i = +t.dataset.ci;
+      if (on !== i) { svg.querySelectorAll(".band.on").forEach(b => b.classList.remove("on")); svg.querySelector(`.band[data-ci="${i}"]`).classList.add("on"); on = i; }
+      const filas = o.series.map(s => ({ s, v: o.valor(i, s.key) || 0 })).filter(x => x.v);
+      const v = lin[i];
+      mostrarTip(`<b>${esc(o.cats[i].label)}</b>`
+        + `<div style="font-weight:600"><span><i style="background:${o.linea.color}"></i>${esc(o.linea.label)}</span><span>${v != null ? o.fmtV(v) : "–"}</span></div>`
+        + filas.slice().reverse().map(x => `<div><span><i style="background:${x.s.color}"></i>${esc(x.s.label || x.s.key)}</span><span>${o.fmtV(x.v)}</span></div>`).join("")
+        + `<div class="tot"><span>Publicidad total</span><span>${o.fmtV(tot[i])}</span></div>`
+        + (tot[i] && v ? `<div><span>Ventas por $1</span><span>${nf2.format(Math.round(v / tot[i] * 10) / 10)}x</span></div>` : ""), ev);
+    });
+    svg.addEventListener("mouseleave", () => { ocultarTip(); svg.querySelectorAll(".band.on").forEach(b => b.classList.remove("on")); on = null; });
   }
 
   // Correlación de Pearson + recta de mínimos cuadrados (y = a + b·x)
@@ -1413,15 +1477,15 @@
             <div class="chart-note">Ingresos del mes ÷ publicidad del mes (Meta + Google + agencia). No es atribución por campaña: incluye ventas que hubieran ocurrido igual.</div></div>
         </div>
 
-        <div class="card"><div class="chart-head"><h3>Publicidad y ventas: ¿van juntas?</h3><span class="count">${esc(nombreRango)} · sin el mes en curso</span><span class="spacer"></span>
+        <div class="card"><div class="chart-head"><h3>Publicidad y ventas: ¿van juntas?</h3><span class="count">${esc(nombreRango)} · el mes en curso va clarito y no entra en las cuentas</span><span class="spacer"></span>
             <div class="seg-toggle" title="Sumar o no lo que se le paga a la agencia dentro de la publicidad"><button data-pvag="1" class="${grUI.agencia ? "on" : ""}">Con agencia</button><button data-pvag="0" class="${grUI.agencia ? "" : "on"}">Sin agencia</button></div></div>
           <div class="kpis" data-r="pv-kpis" style="margin:4px 0 12px"></div>
-          <div class="grid2" style="margin:0">
-            <div><div class="chart-head"><h3 style="font-size:13px">Evolución (100 = promedio del período)</h3></div><div class="chart" data-r="pv-ev"></div>
-              <div class="chart-note">Las dos series en la misma escala: si suben y bajan a la par, van juntas.</div></div>
-            <div><div class="chart-head"><h3 style="font-size:13px">Cada punto es un mes</h3></div><div class="chart" data-r="pv-disp"></div>
-              <div class="chart-note">Más a la derecha = más publicidad; más arriba = más ventas. Los meses más recientes, más fuertes.</div></div>
-          </div>
+          <div class="chart-head"><h3 style="font-size:13px">Publicidad (barras) y ventas (línea) por mes</h3><span class="spacer"></span><span data-r="pv-ley"></span></div>
+          <div class="chart" data-r="pv-ev"></div>
+          <div class="chart-note">Las dos en pesos y en el mismo eje: la distancia entre la barra y la línea es lo que se vende por encima de lo invertido.</div>
+          <div class="chart-head" style="margin-top:18px"><h3 style="font-size:13px">Cada punto es un mes</h3></div>
+          <div class="chart" data-r="pv-disp"></div>
+          <div class="chart-note">Más a la derecha = más publicidad; más arriba = más ventas. Los meses más recientes, más fuertes.</div>
           <div class="chart-note">Correlación no es causa: si las ventas suben por temporada y la publicidad se sube en esos mismos meses, también van juntas.</div>
           <div data-r="pv-datos"></div></div>
 
@@ -1509,12 +1573,16 @@
           <div class="kpi"><div class="kpi-l">$100K más de publicidad en un mes</div><div class="kpi-v">${reg && reg.b > 0 ? "≈ " + money(reg.b * 100000) : "–"}</div><div class="count">más de ventas, según la tendencia</div></div>
           <div class="kpi"><div class="kpi-l">Ventas por cada $1 de publicidad</div><div class="kpi-v">${nf2.format(Math.round(sumV / sumP * 10) / 10)}x</div><div class="count">publicidad = ${pct(sumP / sumV)} de las ventas</div></div>
           <div class="kpi"><div class="kpi-l">Publicidad promedio por mes</div><div class="kpi-v">${money(promP)}</div><div class="count">ventas promedio ${money(promV)}</div></div>`;
-        const SER_PV = [{ key: "v", label: "Ventas", color: "var(--s1)" }, { key: "p", label: grUI.agencia ? "Publicidad" : "Publicidad sin agencia", color: "var(--s2)" }];
-        const catsPV = idxs.map(ci => cats[ci]);
-        graficoLineas(elEv, {
-          cats: catsPV, series: SER_PV,
-          valor: (i, k) => k === "v" ? ingMes[idxs[i]] / promV * 100 : pubDe(idxs[i]) / promP * 100,
-          fmtY: v => nf0.format(v), fmtV: (v, i, k) => `${nf0.format(v)} · ${money(k === "v" ? ingMes[idxs[i]] : pubDe(idxs[i]))}`,
+        // Barras + línea: desde el primer mes con publicidad, con el mes en curso (clarito)
+        const ini = cats.findIndex((c, ci) => pubDe(ci) > 0);
+        const ciEv = cats.map((c, ci) => ci).slice(Math.max(0, ini));
+        const serBarras = SER_PUB.filter(s => grUI.agencia || s.key !== "ag");
+        const lineaV = { key: "v", label: "Ventas", color: "var(--text)" };
+        el.querySelector('[data-r="pv-ley"]').innerHTML = leyenda([...serBarras, lineaV]);
+        graficoBarrasLinea(elEv, {
+          cats: ciEv.map(ci => cats[ci]), series: serBarras, linea: lineaV,
+          valor: (i, k) => pubMes[ciEv[i]][k], valorLinea: i => ingMes[ciEv[i]],
+          enCurso: i => cats[ciEv[i]].km === kmHoy, fmtY: moneyK, fmtV: money,
         });
         graficoDispersion(elDisp, {
           puntos: pts, reg, fmtX: moneyK, fmtY: moneyK, color: "var(--s1)",
