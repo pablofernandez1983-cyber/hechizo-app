@@ -115,6 +115,9 @@
     .pnl th { cursor: default; text-align: right; }
     .pnl th:first-child { text-align: left; }
     .pnl th.en-curso { color: var(--accent); }
+    .pnl td.proy { font-style: italic; opacity: .78; background-image: repeating-linear-gradient(135deg, transparent 0 6px, var(--hover) 6px 8px); cursor: default; }
+    .pnl th.proy { color: var(--accent); }
+    .proy-tag { font-size: 10px; font-weight: 600; letter-spacing: .5px; padding: 1px 5px; border-radius: 6px; border: 1px dashed var(--accent); color: var(--accent); margin-left: 3px; }
     .pnl td { text-align: right; }
     .pnl td:first-child { text-align: left; }
     .pnl tbody tr:nth-child(even) td { background: transparent; }
@@ -444,7 +447,8 @@
   }
 
   const pnlUI = { modo: null, abiertas: new Set(["Ingresos"]),
-    costo: (() => { try { return localStorage.getItem("hechizo_web_costo") || "compras"; } catch (e) { return "compras"; } })() };
+    costo: (() => { try { return localStorage.getItem("hechizo_web_costo") || "compras"; } catch (e) { return "compras"; } })(),
+    proy: (() => { try { return localStorage.getItem("hechizo_web_proy") === "1"; } catch (e) { return false; } })() };
   const MARKUP = 2.8;   // supuesto de margen: precio de venta = 2,8 × costo (el mismo de "Est. resultado real")
 
   // Índice de inflación Hechizo (el mismo de Gráficos y de la app), cacheado 6 h
@@ -452,6 +456,69 @@
   async function indiceHechizo() {
     if (_ixHechizo && Date.now() - _ixHechizo.t < 6 * 3600e3) return _ixHechizo.d;
     try { const d = await api("/forecast/indice-hechizo"); _ixHechizo = { t: Date.now(), d }; return d; } catch (e) { return null; }
+  }
+
+  // ── Proyección del P&L para lo que falta del año en curso ─────────────────────
+  // Ventas: el modelo del backend (/forecast: historia reciente + IPC + perfil horario), igual que la app.
+  //  · Mes en curso: cada rubro que se mueve con las ventas se escala por (proyección ÷ vendido hasta hoy).
+  //  · Meses que faltan: ingresos = ventas proyectadas × (ingresos del P&L ÷ ventas Tiendanube, últimos 3 meses);
+  //    cada rubro variable = mismo % sobre ingresos que en los últimos 3 meses cerrados.
+  //  · Fijos (sueldos, monotributo, agencia): el último mes cerrado; sueldos ×1,5 en julio y diciembre (aguinaldo).
+  //  · Publicidad Meta/Google (meses que faltan): promedio de los últimos 3 meses cerrados.
+  //  · Compras: promedio de los últimos 6 meses cerrados (son irregulares).
+  const RUB_FIJOS = new Set(["sueldos", "monotributo", "pub_agencia"]);
+  const RUB_DECISION = new Set(["pub_meta", "pub_gads"]);   // la inversión es una decisión, no sigue a las ventas: promedio 3 meses
+  let _proyCache = null;
+  async function proyeccionPnl(P0, kmHoy) {
+    const anio = kmHoy.slice(0, 4);
+    const key = `${kmHoy}|${P0.actualizado || ""}`;
+    if (_proyCache && _proyCache.key === key && Date.now() - _proyCache.t < 30 * 60e3) return _proyCache.d;
+    const kmMenos = (km, k) => { const [a, mm] = km.split("-").map(Number); const d = new Date(a, mm - 1 - k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+    const cerrados = [1, 2, 3].map(k => kmMenos(kmHoy, k)).filter(km => P0.meses.includes(km));
+    const cerrados6 = [1, 2, 3, 4, 5, 6].map(k => kmMenos(kmHoy, k)).filter(km => P0.meses.includes(km));
+    if (cerrados.length < 3) return null;
+    const [F, TN] = await Promise.all([
+      api(`/forecast?granularidad=mes&hasta=${anio}-12-31`),
+      api(`/historico-rango?desde=${cerrados[2]}-01&hasta=${finDeMes(cerrados[0])}&granularidad=mes`),
+    ]);
+    if (!F || !F.ok) return null;
+    const ag = km => agregados(P0, [km]);
+    const ing3 = cerrados.reduce((a, km) => a + ag(km).ingresos, 0);
+    const tn3 = TN.puntos.filter(p => cerrados.includes(p.periodo)).reduce((a, p) => a + p.total, 0);
+    const ingPorTn = tn3 ? ing3 / tn3 : 1;
+    const ratio = {};   // rubro → % sobre ingresos (últimos 3 cerrados)
+    P0.filas.forEach(f => { ratio[f.rubro] = ing3 ? cerrados.reduce((a, km) => a + P0.val(f.rubro, km), 0) / ing3 : 0; });
+    const ingHist = {}; P0.filas.filter(f => f.cat === "Ingresos").forEach(f => ingHist[f.rubro] = ratio[f.rubro]);
+    const sumIngRatio = Object.values(ingHist).reduce((a, b) => a + b, 0) || 1;
+    const ultimo = cerrados[0];
+    const comprasProm = cerrados6.length ? cerrados6.reduce((a, km) => a + P0.val("compras", km), 0) / cerrados6.length : 0;
+    const vals = {};   // km → rubro → valor proyectado (nominal de ese mes)
+    // mes en curso
+    if (F.periodo === kmHoy && F.vendido_total > 0 && F.total > F.vendido_total) {
+      const k = F.total / F.vendido_total;
+      vals[kmHoy] = {};
+      P0.filas.forEach(f => {
+        const v = P0.val(f.rubro, kmHoy);
+        vals[kmHoy][f.rubro] = RUB_FIJOS.has(f.rubro) || f.rubro === "compras" ? v : v * k;
+      });
+    }
+    // meses siguientes del año
+    (F.futuros || []).filter(x => x.periodo > kmHoy && x.periodo.startsWith(anio)).forEach(x => {
+      const ing = x.total * ingPorTn, mes = +x.periodo.slice(5);
+      vals[x.periodo] = {};
+      P0.filas.forEach(f => {
+        let v;
+        if (f.cat === "Ingresos") v = ing * ingHist[f.rubro] / sumIngRatio;
+        else if (RUB_FIJOS.has(f.rubro)) v = P0.val(f.rubro, ultimo) * (f.rubro === "sueldos" && (mes === 7 || mes === 12) ? 1.5 : 1);
+        else if (f.rubro === "compras") v = comprasProm;
+        else if (RUB_DECISION.has(f.rubro)) v = cerrados.reduce((a, km) => a + P0.val(f.rubro, km), 0) / cerrados.length;
+        else v = ing * ratio[f.rubro];
+        vals[x.periodo][f.rubro] = v;
+      });
+    });
+    const d = { vals, meses: Object.keys(vals).sort(), curso: vals[kmHoy] ? kmHoy : null };
+    _proyCache = { key, t: Date.now(), d };
+    return d;
   }
 
   function vistaResultados() {
@@ -465,7 +532,15 @@
       const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).filter(k => k <= kmHoy).sort().pop()]) : null;
       const conAxi = !!(grUI.axi && idx && idxHoy);
       const fx = km => conAxi && idx[km] ? idxHoy / idx[km] : 1;
-      const PA = conAxi ? { ...P0, val: (rub, km) => P0.val(rub, km) * fx(km) } : P0;
+      // Proyección: solo si el año en curso está a la vista (su año o "Todos los años")
+      const anioHoy = kmHoy.slice(0, 4);
+      if (!pnlUI.modo) pnlUI.modo = P0.anios.includes(anioHoy) ? anioHoy : P0.anios[P0.anios.length - 1];
+      const verProy = P0.anios.includes(anioHoy) && (pnlUI.modo === anioHoy || pnlUI.modo === "anual");
+      const PR = verProy && pnlUI.proy ? await proyeccionPnl(P0, kmHoy).catch(() => null) : null;
+      const PP = PR ? { ...P0, meses: [...new Set([...P0.meses, ...PR.meses])].sort(),
+        val: (rub, km) => PR.vals[km] && PR.vals[km][rub] != null ? PR.vals[km][rub] : P0.val(rub, km) } : P0;
+      const esProy = km => !!(PR && PR.vals[km]);
+      const PA = conAxi ? { ...PP, val: (rub, km) => PP.val(rub, km) * fx(km) } : PP;
       // Costo real: en vez de las compras del mes, lo vendido (minorista + mayorista) ÷ 2,8
       const costoReal = pnlUI.costo === "real";
       const P = costoReal ? { ...PA,
@@ -477,10 +552,10 @@
 
       // Columnas: meses de un año, o años
       let columnas;
-      if (pnlUI.modo === "anual") columnas = P.anios.map(a => ({ label: a, meses: P.meses.filter(m => m.startsWith(a)), d: `${a}-01`, h: `${a}-12`, curso: a === String(hoy.getFullYear()) }));
-      else columnas = MESES.map((l, i) => { const km = `${pnlUI.modo}-${String(i + 1).padStart(2, "0")}`; return { label: l, meses: P.meses.includes(km) ? [km] : [], d: km, h: km, curso: km === kmHoy }; }).filter(c => c.meses.length);
+      if (pnlUI.modo === "anual") columnas = P.anios.map(a => ({ label: a, meses: P.meses.filter(m => m.startsWith(a)), d: `${a}-01`, h: `${a}-12`, curso: a === String(hoy.getFullYear()), proy: P.meses.some(m => m.startsWith(a) && esProy(m)) }));
+      else columnas = MESES.map((l, i) => { const km = `${pnlUI.modo}-${String(i + 1).padStart(2, "0")}`; return { label: l, meses: P.meses.includes(km) ? [km] : [], d: km, h: km, curso: km === kmHoy, proy: esProy(km) }; }).filter(c => c.meses.length);
       const todos = columnas.flatMap(c => c.meses);
-      const colTot = { label: pnlUI.modo === "anual" ? "Total" : `Total ${pnlUI.modo}`, meses: todos, d: columnas[0]?.d, h: columnas[columnas.length - 1]?.h, tot: true };
+      const colTot = { label: pnlUI.modo === "anual" ? "Total" : `Total ${pnlUI.modo}`, meses: todos, d: columnas[0]?.d, h: columnas[columnas.length - 1]?.h, tot: true, proy: columnas.some(c => c.proy) };
       const cols = [...columnas, colTot];
       const ag = cols.map(c => agregados(P, c.meses));
       const agCompras = costoReal ? cols.map(c => agregados(PA, c.meses)) : null;   // para comparar con el de compras
@@ -490,7 +565,7 @@
         <div class="page-title">Estado de resultados</div>
         <div class="page-sub">Tocá cualquier número para ver de dónde sale. Tocá una categoría para abrir o cerrar sus rubros.</div>
         <div class="kpis">
-          <div class="kpi"><div class="kpi-l">Ingresos ${esc(colTot.label.replace("Total ", ""))}</div><div class="kpi-v">${money(agTot.ingresos)}</div></div>
+          <div class="kpi"><div class="kpi-l">Ingresos ${esc(colTot.label.replace("Total ", ""))}${colTot.proy ? " (proy.)" : ""}</div><div class="kpi-v">${money(agTot.ingresos)}</div></div>
           <div class="kpi"><div class="kpi-l">Resultado neto</div><div class="kpi-v ${agTot.resultado < 0 ? "neg" : "pos"}">${money(agTot.resultado)}</div></div>
           <div class="kpi"><div class="kpi-l">Margen</div><div class="kpi-v">${pct(agTot.margen)}</div></div>
           ${costoReal
@@ -503,16 +578,18 @@
           <span class="spacer"></span>
           <button class="chip" data-r="expand">Abrir todo</button><button class="chip" data-r="collapse">Cerrar todo</button>
           <button class="chip" data-r="csv">⤓ CSV</button>
+          ${verProy ? `<div class="seg-toggle" title="Completar lo que falta del año con la proyección (ventas del modelo de pronóstico y el resto de los rubros según los últimos meses)"><button data-proy="0" class="${pnlUI.proy ? "" : "on"}">Real</button><button data-proy="1" class="${pnlUI.proy ? "on" : ""}">Con proyección</button></div>` : ""}
           <div class="seg-toggle" title="Costo de mercadería: lo comprado a proveedores en el mes, o el costo de lo vendido estimado con el margen (ventas ÷ 2,8)"><button data-costo="compras" class="${costoReal ? "" : "on"}">Compras</button><button data-costo="real" class="${costoReal ? "on" : ""}">Costo real</button></div>
           <div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva cada mes a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>
         </div>
-        <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}${costoReal ? " Costo de mercadería estimado: ventas minoristas y mayoristas ÷ 2,8 (no incluye las ventas manuales del bot)." : ""}</div>
+        <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}${costoReal ? " Costo de mercadería estimado: ventas minoristas y mayoristas ÷ 2,8 (no incluye las ventas manuales del bot)." : ""}${PR ? ` Con proyección: ${PR.curso ? mesLabel(PR.curso).toLowerCase() + " completo" : ""}${PR.curso && PR.meses.length > 1 ? " y " : ""}${PR.meses.filter(m => m !== PR.curso).map(m => mesLabel(m).toLowerCase()).join(", ")} estimados (ventas del modelo de pronóstico; el resto de los rubros según los últimos 3 meses; publicidad como el promedio de los últimos 3 meses; fijos como el último mes, con aguinaldo en diciembre).` : verProy && pnlUI.proy ? " No se pudo calcular la proyección." : ""}</div>
         <div class="tbl-wrap pnl-wrap"><table class="pnl"><thead></thead><tbody></tbody></table></div>`;
 
       const $thead = el.querySelector("thead"), $tbody = el.querySelector("tbody");
-      $thead.innerHTML = `<tr><th>Concepto (en $)</th>${cols.map(c => `<th class="${c.curso ? "en-curso" : ""}${c.tot ? " col-tot" : ""}" title="${c.curso ? "Período en curso" : ""}">${esc(c.label)}${c.curso ? " •" : ""}</th>`).join("")}</tr>`;
+      $thead.innerHTML = `<tr><th>Concepto (en $)</th>${cols.map(c => `<th class="${c.curso ? "en-curso" : ""}${c.tot ? " col-tot" : ""}${c.proy ? " proy" : ""}" title="${c.proy ? "Incluye proyección" : c.curso ? "Período en curso" : ""}">${esc(c.label)}${c.curso && !c.proy ? " •" : ""}${c.proy ? ' <span class="proy-tag">proy.</span>' : ""}</th>`).join("")}</tr>`;
       const td = (v, ci, attrs = "") => {
         const c = cols[ci];
+        if (c.proy) return `<td class="cell proy${!v ? " zero" : v < 0 ? " neg" : ""}${c.tot ? " col-tot" : ""}" title="Proyectado">${v ? num(v) : "–"}</td>`;
         return `<td class="cell${!v ? " zero" : v < 0 ? " neg" : ""}${c.tot ? " col-tot" : ""}" data-ci="${ci}" ${attrs}>${v ? num(v) : "–"}</td>`;
       };
       let html = "";
@@ -552,6 +629,11 @@
         try { localStorage.setItem("hechizo_web_axi", grUI.axi ? "1" : "0"); } catch (e) {}
         render();
       }));
+      el.querySelectorAll("[data-proy]").forEach(b => b.addEventListener("click", () => {
+        pnlUI.proy = b.dataset.proy === "1";
+        try { localStorage.setItem("hechizo_web_proy", pnlUI.proy ? "1" : "0"); } catch (e) {}
+        render();
+      }));
       el.querySelectorAll("[data-costo]").forEach(b => b.addEventListener("click", () => {
         pnlUI.costo = b.dataset.costo;
         try { localStorage.setItem("hechizo_web_costo", pnlUI.costo); } catch (e) {}
@@ -566,7 +648,7 @@
           P.filas.filter(f => f.cat === cat).forEach(f => filas.push({ c: "   " + f.desc, ...Object.fromEntries(ag.map((a, i) => [i, a.porRubro[f.rubro]])) }));
         });
         filas.push({ c: "Resultado neto", ...Object.fromEntries(ag.map((a, i) => [i, a.resultado])) });
-        exportarCSV(`Hechizo P&L ${pnlUI.modo}${conAxi ? " (con AxI)" : ""}${costoReal ? " (costo real)" : ""}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
+        exportarCSV(`Hechizo P&L ${pnlUI.modo}${conAxi ? " (con AxI)" : ""}${costoReal ? " (costo real)" : ""}${PR ? " (con proyección)" : ""}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
       });
     }};
   }
