@@ -210,6 +210,17 @@
     .eo-tema.grave b { color:var(--danger); }
     .eo-tema.on { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
     .eo-tema.cero { opacity:.5; }
+    .eo-tabla td.clic { cursor:pointer; -webkit-tap-highlight-color:transparent; }
+    .eo-tabla td.clic.sel { background:color-mix(in srgb, var(--accent) 22%, transparent); border-radius:8px; color:var(--text); opacity:1; }
+    .eo-tabla td:first-child.clic.sel { padding-left:6px; }
+    .pend-card.eo-clic { cursor:pointer; -webkit-tap-highlight-color:transparent; }
+    .eo-mas { font-size:11px; color:var(--accent); margin-top:6px; }
+    .eo-det { margin-top:12px; padding-top:12px; border-top:1px dashed var(--border); font-size:12px; color:var(--text); cursor:default; }
+    .eo-det h4 { font-size:10px; font-weight:500; letter-spacing:1px; text-transform:uppercase; color:var(--muted); margin:12px 0 6px; }
+    .eo-det h4:first-child { margin-top:0; }
+    .eo-linea { display:flex; gap:10px; padding:3px 0; line-height:1.35; }
+    .eo-linea .f { flex-shrink:0; width:84px; white-space:nowrap; color:var(--muted); font-variant-numeric:tabular-nums; }
+    .eo-linea.falta { color:var(--muted); opacity:.6; }
     .eo-barra { display:flex; height:12px; border-radius:6px; overflow:hidden; margin:6px 0 14px; background:var(--border); }
     .eo-barra span { display:block; height:100%; }
     .eo-tabla { width:100%; border-collapse:collapse; font-size:13px; }
@@ -2853,6 +2864,9 @@
   // Qué se ve debajo de las tarjetas en Resultados: el P&L o el estado de los pedidos del mes
   let vistaRes = (() => { try { return localStorage.getItem("hechizo_vista_res") === "estados" ? "estados" : "pnl"; } catch (e) { return "pnl"; } })();
   let eoTema = "sin_empaquetar";
+  let eoCelda = null;              // "estado|entrega" elegido en la tabla ("*" = todos)
+  const eoAbiertos = new Set();    // pedidos con el detalle desplegado
+  const eoDetalles = {};           // id → detalle (o {error})
   function verVistaRes(v) {
     if (vistaRes === v) return;
     vistaRes = v;
@@ -2897,6 +2911,62 @@
     if (p.estado === "enviado") return (eoDias(p.enviado_at || p.pagado) ?? 0) >= 10;
     return (eoDias(p.pagado) ?? 0) >= 3;
   }
+  function eoElegirCelda(k) {
+    eoCelda = eoCelda === k ? null : k;
+    renderEstados();
+  }
+  async function eoToggleDet(id) {
+    if (eoAbiertos.has(id)) { eoAbiertos.delete(id); renderEstados(); return; }
+    eoAbiertos.add(id);
+    renderEstados();
+    if (eoDetalles[id] && !eoDetalles[id].error) return;
+    try {
+      const r = await fetchConClave(`${VENTAS_ESTADOS_URL}/${id}?t=${Date.now()}`, { cache: "no-store" });
+      const j = await r.json();
+      eoDetalles[id] = j.ok ? j.pedido : { error: j.error || "Error" };
+    } catch (e) { eoDetalles[id] = { error: e.message }; }
+    if (eoAbiertos.has(id)) renderEstados();
+  }
+  function eoFH(iso) {
+    if (!iso) return "";
+    return new Date(iso).toLocaleString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(",", "");
+  }
+  const EO_EV = { dispatched: "Despachado / novedad sin detalle", in_transit: "En camino", delivered: "Entregado", ready_for_pickup: "Listo para retirar en sucursal",
+                  out_for_delivery: "Salió a reparto", delivery_failure: "No se pudo entregar", returned_to_sender: "Devuelto", picked_up: "Retirado" };
+  function eoDetalleHtml(p) {
+    const d = eoDetalles[p.id];
+    if (!d) return `<div class="state-screen" style="padding:10px 0"><div class="spinner"></div></div>`;
+    if (d.error) return `<div class="pend-meta">⚠️ ${escHtml(d.error)}</div>`;
+    const h = d.hitos || {};
+    const paso = (txt, iso) => `<div class="eo-linea${iso ? "" : " falta"}"><span class="f">${iso ? eoFH(iso) : "—"}</span><span>${txt}</span></div>`;
+    let x = `<h4>Recorrido</h4>` + paso("Pagó", d.pagado) + paso("Empaquetado", h.empaquetado)
+      + (p.entrega === "devoto" ? paso("Listo para retirar en Devoto", h.listo_retiro) : paso("Despachado", h.despachado))
+      + paso("Entregado", h.entregado);
+    const ult = (h.despachado && !h.entregado) ? eoDias(h.despachado) : null;
+    if (ult != null) x += `<div class="pend-meta" style="margin-top:4px">Despachado hace ${ult} días y sin entrega confirmada.</div>`;
+    if (d.correo && d.correo.length) {
+      x += `<h4>Correo Argentino</h4>` + d.correo.slice(0, 12).map(e => `<div class="eo-linea"><span class="f">${eoFH(e.at)}</span><span>${escHtml([e.estado, e.texto].filter(Boolean).join(" · "))}</span></div>`).join("");
+    } else if (d.eventos && d.eventos.length) {
+      x += `<h4>Seguimiento del transporte</h4>` + d.eventos.slice(0, 12).map(e => `<div class="eo-linea"><span class="f">${eoFH(e.at)}</span><span>${escHtml(e.texto || EO_EV[e.estado] || e.estado || "")}</span></div>`).join("");
+      const conTexto = d.eventos.filter(e => e.texto).length;
+      if (conTexto < d.eventos.length) x += `<div class="pend-meta" style="margin-top:4px">Las "novedades sin detalle" son avisos del transporte que no dicen qué pasó: conviene abrir su seguimiento.</div>`;
+    } else if (p.nota) {
+      x += `<h4>Seguimiento</h4><div class="pend-meta">No tiene seguimiento: se anotó a mano "${escHtml(p.nota)}".</div>`;
+    } else if (d.tracking) {
+      x += `<h4>Seguimiento</h4><div class="pend-meta">El transporte no mandó novedades a Tiendanube.</div>`;
+    }
+    if (d.tracking_url && !p.nota) x += `<a class="pend-meta" style="display:inline-block;color:var(--accent);text-decoration:none;margin-top:4px" target="_blank" href="${escHtml(d.tracking_url)}">Abrir seguimiento ${escHtml(d.tracking)} ›</a>`;
+    x += `<h4>Pedido</h4><div>${(d.productos || []).map(escHtml).join("<br>")}</div>`;
+    x += `<div class="pend-meta" style="margin-top:6px">${escHtml(d.envio)}${d.direccion ? "<br>" + escHtml(d.direccion) : ""}</div>`;
+    if (d.nota_interna) x += `<div class="pend-meta">📝 Nota interna: ${escHtml(d.nota_interna)}</div>`;
+    if (d.nota_clienta) x += `<div class="pend-meta">💬 Nota de la clienta: ${escHtml(d.nota_clienta)}</div>`;
+    if (d.whatsapp) {
+      const nom = (d.nombre || "").split(" ")[0];
+      const txt = `Hola ${nom}! Te escribo de Hechizo por tu pedido #${d.numero}. `;
+      x += `<a class="pend-wa suave" style="display:block;text-align:center;text-decoration:none;margin-top:12px" target="_blank" href="https://wa.me/${d.whatsapp}?text=${encodeURIComponent(txt)}">💬 Escribirle por WhatsApp</a>`;
+    }
+    return x;
+  }
   function renderEstados() {
     const j = eoDatos, cont = document.getElementById("eo-contenido");
     if (!j || !cont) return;
@@ -2937,15 +3007,18 @@
       const est = p.estado === "enviado"
         ? "Enviado" + (p.enviado_at ? ` hace ${eoDias(p.enviado_at)} días` : "") + (p.seguimiento ? " · " + (EO_SEG[p.seguimiento] || p.seguimiento) : "")
         : (lbl[p.estado] || p.estado);
-      return `<div class="pend-card${al ? " vencido" : ""}"><div class="pend-cuerpo">
+      const abierto = eoAbiertos.has(p.id);
+      return `<div class="pend-card eo-clic${al ? " vencido" : ""}" onclick="eoToggleDet(${p.id})"><div class="pend-cuerpo">
         <div class="pend-edad ${al ? "vencido" : "neutro"}"><b>${d ?? "–"}</b><span>DÍAS</span></div>
         <div class="pend-info">
           <div class="pend-fila1"><span class="pend-nombre">${escHtml(p.nombre || "Clienta")}</span><span class="pend-meta">#${p.numero}</span></div>
           <div class="pend-meta">${EO_ENTREGA[p.entrega] || ""} · pagó el ${pendDia(p.pagado)} · ${fmt(p.total)}</div>
           <div class="eo-estado${al ? " alerta" : ""}">${escHtml(est)}</div>
           ${p.ultimo_evento && p.estado === "enviado" ? `<div class="pend-meta">${escHtml(p.ultimo_evento)}${p.ultimo_evento_at ? " · " + pendDia(p.ultimo_evento_at) : ""}</div>` : ""}
-          ${link ? `<a class="pend-meta" style="display:inline-block;color:var(--accent);text-decoration:none" target="_blank" href="${link}">Ver seguimiento ›</a>` : ""}
-        </div></div></div>`;
+          ${p.nota ? `<div class="pend-meta">📝 ${escHtml(p.nota)}</div>` : ""}
+          ${link ? `<a class="pend-meta" style="display:inline-block;color:var(--accent);text-decoration:none" target="_blank" href="${link}" onclick="event.stopPropagation()">Ver seguimiento ›</a>` : ""}
+          ${abierto ? "" : `<div class="eo-mas">Tocá para ver qué pasó ›</div>`}
+        </div></div>${abierto ? `<div class="eo-det" onclick="event.stopPropagation()">${eoDetalleHtml(p)}</div>` : ""}</div>`;
     };
     const sel = grupos[eoTema], tema = TEMAS.find(t => t.k === eoTema);
     html += `<div class="pend-seccion" style="margin-top:4px"><span>${tema.l} (${sel.length})</span><small>días desde el pago</small></div>`;
@@ -2958,15 +3031,25 @@
     const cuenta = (est, ent) => delMes.filter(p => p.estado === est && (!ent || p.entrega === ent)).length;
     const total = delMes.length;
     const cols = ["domicilio", "sucursal", "devoto"];
-    const celda = n => `<td class="${n ? "" : "cero"}">${n}</td>`;
+    const celda = (n, k) => `<td class="${n ? "clic" : "cero"}${eoCelda === k ? " sel" : ""}"${n ? ` onclick="eoElegirCelda('${k}')"` : ""}>${n}</td>`;
     html += `<div class="pend-seccion" style="margin-top:24px"><span>Pagados en ${nombreMes} (${total})</span></div>
       <div class="eo-barra">${EO_ESTADOS.map(e => { const n = cuenta(e.k); return n ? `<span style="width:${(n / total * 100).toFixed(2)}%;background:${e.c}" title="${e.l}: ${n}"></span>` : ""; }).join("")}</div>
       <div class="pend-card"><table class="eo-tabla">
         <tr><th></th><th>Domicilio</th><th>Sucursal</th><th>Devoto</th><th>Total</th></tr>
-        ${EO_ESTADOS.map(e => `<tr><td><span class="eo-punto" style="background:${e.c}"></span>${e.l}</td>${cols.map(c => celda(cuenta(e.k, c))).join("")}<td><b>${cuenta(e.k)}</b></td></tr>`).join("")}
-        <tr class="tot"><td>Total</td>${cols.map(c => celda(delMes.filter(p => p.entrega === c).length)).join("")}<td>${total}</td></tr>
+        ${EO_ESTADOS.map(e => { const n = cuenta(e.k), k = e.k + "|*";
+          return `<tr><td class="${n ? "clic" : ""}${eoCelda === k ? " sel" : ""}"${n ? ` onclick="eoElegirCelda('${k}')"` : ""}><span class="eo-punto" style="background:${e.c}"></span>${e.l}</td>${cols.map(c => celda(cuenta(e.k, c), e.k + "|" + c)).join("")}${celda(n, k).replace(/>(\d+)<\/td>$/, "><b>$1</b></td>")}</tr>`; }).join("")}
+        <tr class="tot"><td>Total</td>${cols.map(c => celda(delMes.filter(p => p.entrega === c).length, "*|" + c)).join("")}${celda(total, "*|*")}</tr>
       </table>
+      <div class="pend-meta" style="margin-top:6px">Tocá un número para ver esos pedidos.</div>
       <div class="pend-meta" style="margin-top:8px">"Sucursal" = punto de retiro del Correo o Andreani. Si el Correo ya lo entregó cuenta como entregado aunque Tiendanube no se haya enterado.</div></div>`;
+    if (eoCelda) {
+      const [ce, cn] = eoCelda.split("|");
+      const ps = delMes.filter(p => (ce === "*" || p.estado === ce) && (cn === "*" || p.entrega === cn))
+        .sort((a, b) => (a.pagado || "").localeCompare(b.pagado || ""));
+      const titulo = (ce === "*" ? "Todos" : EO_ESTADOS.find(e => e.k === ce).l) + (cn === "*" ? "" : " · " + EO_ENTREGA[cn]);
+      html += `<div class="pend-seccion" style="margin-top:14px"><span>${escHtml(titulo)} (${ps.length})</span><small onclick="eoElegirCelda('${eoCelda}')" style="cursor:pointer">cerrar ✕</small></div>
+        <div class="pend-lista">${ps.map(card).join("")}</div>`;
+    }
     html += `<button class="pend-toggle" style="margin-top:14px" onclick="cargarEstados()">↻ Actualizar</button>`;
     cont.innerHTML = html;
   }
