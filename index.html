@@ -221,6 +221,11 @@
     .eo-linea { display:flex; gap:10px; padding:3px 0; line-height:1.35; }
     .eo-linea .f { flex-shrink:0; width:84px; white-space:nowrap; color:var(--muted); font-variant-numeric:tabular-nums; }
     .eo-linea.falta { color:var(--muted); opacity:.6; }
+    .eo-rev-btn { margin-top:8px; background:transparent; border:1px solid var(--border); border-radius:12px; padding:6px 12px; color:var(--muted); font-size:12px; font-family:inherit; cursor:pointer; }
+    .eo-rev-ok { margin-top:6px; font-size:12px; color:var(--success); }
+    .eo-rev-ok button { background:none; border:none; color:var(--muted); text-decoration:underline; font-size:11px; font-family:inherit; cursor:pointer; padding:0 0 0 6px; }
+    .pend-card.revisado { opacity:.65; }
+    .eo-nota-in { width:100%; box-sizing:border-box; margin-top:10px; background:transparent; border:1px solid var(--border); border-radius:10px; padding:8px 10px; color:var(--text); font-size:13px; font-family:inherit; }
     .eo-barra { display:flex; height:12px; border-radius:6px; overflow:hidden; margin:6px 0 14px; background:var(--border); }
     .eo-barra span { display:block; height:100%; }
     .eo-tabla { width:100%; border-collapse:collapse; font-size:13px; }
@@ -2907,9 +2912,32 @@
   // Atrasado: sin despachar a los 3 días del pago, despachado hace 10 días o más sin llegar,
   // o con un problema en el Correo (en sucursal, no encontró a nadie, devuelto)
   function eoAlerta(p) {
+    if (p.revisado) return false;
     if (["devuelto", "domicilio_cerrado", "en_sucursal"].includes(p.seguimiento)) return true;
     if (p.estado === "enviado") return (eoDias(p.enviado_at || p.pagado) ?? 0) >= 10;
     return (eoDias(p.pagado) ?? 0) >= 3;
+  }
+  let eoVerRevisados = false;
+  async function eoMarcarRevisado(id, si, nota = "") {
+    const p = eoDatos && eoDatos.pedidos.find(x => x.id === id);
+    if (!p) return;
+    const antes = p.revisado;
+    const situacion = `${p.estado}|${p.seguimiento || ""}`;
+    p.revisado = si ? { situacion, nota: nota.trim() || null, en: new Date().toISOString() } : null;
+    if (si) eoAbiertos.delete(id);
+    renderEstados();
+    try {
+      const r = await fetchConClave(`${VENTAS_ESTADOS_URL}/${id}/revisado`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revisado: si, situacion, numero: p.numero, nota }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "Error");
+    } catch (e) {
+      p.revisado = antes;
+      renderEstados();
+      alert("No se pudo guardar: " + e.message);
+    }
   }
   function eoElegirCelda(k) {
     eoCelda = eoCelda === k ? null : k;
@@ -2960,6 +2988,8 @@
     x += `<div class="pend-meta" style="margin-top:6px">${escHtml(d.envio)}${d.direccion ? "<br>" + escHtml(d.direccion) : ""}</div>`;
     if (d.nota_interna) x += `<div class="pend-meta">📝 Nota interna: ${escHtml(d.nota_interna)}</div>`;
     if (d.nota_clienta) x += `<div class="pend-meta">💬 Nota de la clienta: ${escHtml(d.nota_clienta)}</div>`;
+    if (!p.revisado) x += `<input class="eo-nota-in" id="eo-nota-${p.id}" placeholder="Nota (opcional): ej. hablé con ella, ya lo tiene" maxlength="300">
+      <button class="eo-rev-btn" style="width:100%" onclick="eoMarcarRevisado(${p.id}, true, document.getElementById('eo-nota-${p.id}').value)">✓ Marcar como revisado</button>`;
     if (d.whatsapp) {
       const nom = (d.nombre || "").split(" ")[0];
       const txt = `Hola ${nom}! Te escribo de Hechizo por tu pedido #${d.numero}. `;
@@ -2993,7 +3023,8 @@
         sub: ps => fmt(ps.reduce((a, p) => a + (p.total || 0), 0)) + " · no es urgente" },
       { k: "todos", l: "Todo lo no entregado", f: () => true, sub: () => "últimos 60 días" },
     ];
-    const grupos = Object.fromEntries(TEMAS.map(t => [t.k, pend.filter(t.f)]));
+    const grupos = Object.fromEntries(TEMAS.map(t => [t.k, pend.filter(p => t.f(p) && (t.k === "todos" || !p.revisado))]));
+    const revisadosDe = Object.fromEntries(TEMAS.map(t => [t.k, t.k === "todos" ? [] : pend.filter(p => t.f(p) && p.revisado)]));
     if (!TEMAS.some(t => t.k === eoTema)) eoTema = "sin_empaquetar";
     let html = `<div class="eo-temas">${TEMAS.map(t => {
       const ps = grupos[t.k], grave = (t.k === "sin_empaquetar" || t.k === "sin_despachar") ? ps.some(p => dias(p) >= 3) : t.k === "correo" && ps.length > 0;
@@ -3008,7 +3039,11 @@
         ? "Enviado" + (p.enviado_at ? ` hace ${eoDias(p.enviado_at)} días` : "") + (p.seguimiento ? " · " + (EO_SEG[p.seguimiento] || p.seguimiento) : "")
         : (lbl[p.estado] || p.estado);
       const abierto = eoAbiertos.has(p.id);
-      return `<div class="pend-card eo-clic${al ? " vencido" : ""}" onclick="eoToggleDet(${p.id})"><div class="pend-cuerpo">
+      const rv = p.revisado;
+      const revHtml = rv
+        ? `<div class="eo-rev-ok">✓ Revisado el ${pendDia(rv.en)}${rv.nota ? " · " + escHtml(rv.nota) : ""}<button onclick="event.stopPropagation();eoMarcarRevisado(${p.id}, false)">deshacer</button></div>`
+        : (al || p.estado === "para_retirar") ? `<button class="eo-rev-btn" onclick="event.stopPropagation();eoMarcarRevisado(${p.id}, true)">✓ Ya revisado</button>` : "";
+      return `<div class="pend-card eo-clic${al ? " vencido" : ""}${rv ? " revisado" : ""}" onclick="eoToggleDet(${p.id})"><div class="pend-cuerpo">
         <div class="pend-edad ${al ? "vencido" : "neutro"}"><b>${d ?? "–"}</b><span>DÍAS</span></div>
         <div class="pend-info">
           <div class="pend-fila1"><span class="pend-nombre">${escHtml(p.nombre || "Clienta")}</span><span class="pend-meta">#${p.numero}</span></div>
@@ -3017,6 +3052,7 @@
           ${p.ultimo_evento && p.estado === "enviado" ? `<div class="pend-meta">${escHtml(p.ultimo_evento)}${p.ultimo_evento_at ? " · " + pendDia(p.ultimo_evento_at) : ""}</div>` : ""}
           ${p.nota ? `<div class="pend-meta">📝 ${escHtml(p.nota)}</div>` : ""}
           ${link ? `<a class="pend-meta" style="display:inline-block;color:var(--accent);text-decoration:none" target="_blank" href="${link}" onclick="event.stopPropagation()">Ver seguimiento ›</a>` : ""}
+          ${revHtml}
           ${abierto ? "" : `<div class="eo-mas">Tocá para ver qué pasó ›</div>`}
         </div></div>${abierto ? `<div class="eo-det" onclick="event.stopPropagation()">${eoDetalleHtml(p)}</div>` : ""}</div>`;
     };
@@ -3025,6 +3061,12 @@
     html += sel.length ? `<div class="pend-lista">${sel.map(card).join("")}</div>`
       : `<div class="pend-meta" style="padding:12px 0;text-align:center">Nada por acá ✨</div>`;
     if (eoTema === "devoto") html += `<div class="pend-meta" style="margin-top:8px">Muchos ya se retiraron y no se marcaron en Tiendanube.</div>`;
+    const revs = revisadosDe[eoTema] || [];
+    if (revs.length) {
+      html += `<button class="pend-plegable" style="margin-top:14px" onclick="eoVerRevisados=!eoVerRevisados;renderEstados()">
+        <div class="pend-seccion efectivo" style="margin:0"><span>${eoVerRevisados ? "▾" : "▸"} Ya revisados (${revs.length})</span><small>vuelven si cambian de estado</small></div></button>`;
+      if (eoVerRevisados) html += `<div class="pend-lista" style="margin-top:10px">${revs.map(card).join("")}</div>`;
+    }
 
     // ── Tabla del mes elegido
     const delMes = j.pedidos.filter(p => (p.pagado || "").slice(0, 7) === j.mes);
