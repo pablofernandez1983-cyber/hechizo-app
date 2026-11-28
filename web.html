@@ -936,13 +936,20 @@
   function graficoDispersion(el, o) {
     const W = Math.max(320, el.clientWidth), H = 240, m = { l: 62, r: 14, t: 12, b: 34 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
-    // tope ajustado (múltiplo de media potencia de 10) para no dejar medio gráfico vacío
-    const tope = v => { const u = 10 ** Math.floor(Math.log10(Math.max(v, 1))) / 2; return Math.ceil(v * 1.05 / u) * u; };
-    const maxX = tope(Math.max(...o.puntos.map(p => p.x), 1)), maxY = tope(Math.max(...o.puntos.map(p => p.y), 1));
-    const X = v => m.l + (v / maxX) * iw, Y = v => m.t + ih - (v / maxY) * ih;
+    // Los ejes arrancan cerca del dato más chico (no en 0): solo se muestra la zona donde hay meses
+    const pasoLindo = v => { const p = 10 ** Math.floor(Math.log10(v)); return [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(k => k * p >= v) * p; };
+    const rango = vs => {
+      const lo0 = Math.min(...vs), hi0 = Math.max(...vs), span = Math.max(hi0 - lo0, hi0 * 0.1, 1);
+      let paso = pasoLindo(span * 1.15 / 4);
+      const lo = Math.max(0, Math.floor((lo0 - span * 0.05) / paso) * paso);
+      if (lo + 4 * paso < hi0 + span * 0.04) paso = pasoLindo((hi0 + span * 0.04 - lo) / 4);
+      return { lo, paso };
+    };
+    const rx = rango(o.puntos.map(p => p.x)), ry = rango(o.puntos.map(p => p.y));
+    const X = v => m.l + ((v - rx.lo) / (4 * rx.paso)) * iw, Y = v => m.t + ih - ((v - ry.lo) / (4 * ry.paso)) * ih;
     let g = "";
     for (let i = 0; i <= 4; i++) {
-      const vy = (maxY / 4) * i, y = Y(vy), vx = (maxX / 4) * i, x = X(vx);
+      const vy = ry.lo + ry.paso * i, y = Y(vy), vx = rx.lo + rx.paso * i, x = X(vx);
       g += `<line class="${i ? "gl" : "ax"}" x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(vy)}</text>`;
       g += `<text x="${x}" y="${m.t + ih + 16}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${o.fmtX(vx)}</text>`;
     }
