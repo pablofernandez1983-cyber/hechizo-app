@@ -198,6 +198,20 @@
     .pend-desc { border:1px solid var(--border); border-radius:12px; padding:10px 12px; background:transparent; color:var(--muted); font-size:13px; font-family:inherit; cursor:pointer; }
     .pend-toggle { margin-top:18px; background:transparent; border:none; color:var(--muted); font-size:12px; letter-spacing:1.5px; text-transform:uppercase; font-family:inherit; cursor:pointer; padding:4px 0; }
     .pend-card.descartado { opacity:.6; }
+    /* Estado de entrega de los pedidos (Resultados → Ventas del mes) */
+    .hero-card.clic { cursor:pointer; -webkit-tap-highlight-color:transparent; }
+    .hero-card.clic .hero-label::after { content:" ›"; opacity:.6; }
+    .eo-barra { display:flex; height:12px; border-radius:6px; overflow:hidden; margin:6px 0 14px; background:var(--border); }
+    .eo-barra span { display:block; height:100%; }
+    .eo-tabla { width:100%; border-collapse:collapse; font-size:13px; }
+    .eo-tabla th { font-size:10px; font-weight:500; letter-spacing:.6px; text-transform:uppercase; color:var(--muted); text-align:right; padding:0 0 6px 6px; }
+    .eo-tabla th:first-child, .eo-tabla td:first-child { text-align:left; padding-left:0; }
+    .eo-tabla td { padding:7px 0 7px 6px; border-top:1px solid var(--border); text-align:right; color:var(--text); font-variant-numeric:tabular-nums; }
+    .eo-tabla td.cero { color:var(--muted); opacity:.5; }
+    .eo-tabla tr.tot td { font-weight:600; }
+    .eo-punto { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:7px; }
+    .eo-estado { display:inline-block; font-size:11px; padding:2px 8px; border-radius:10px; margin-top:5px; border:1px solid var(--border); color:var(--text); }
+    .eo-estado.alerta { border-color:rgba(248,113,113,.45); color:var(--danger); }
     .pend-cancel { margin-top:10px; background:transparent; border:none; color:var(--danger); font-size:12px; font-family:inherit; cursor:pointer; padding:2px 0; opacity:.8; }
     .pend-confirm { margin-top:12px; border:1px solid var(--danger); border-radius:12px; padding:12px; font-size:13px; color:var(--text); line-height:1.4; }
     .pend-confirm .pend-acciones { margin-top:10px; }
@@ -462,6 +476,15 @@
         <div><b>Ofrecerme WhatsApp el día antes de la devolución</b><small>Te aparece el botón acá y suma al puntito del ☰</small></div></label>
     </div>
     <div id="env-contenido"></div>
+  </div>
+
+  <div id="eo-overlay" class="pend-overlay hidden">
+    <div class="pend-head">
+      <button class="pend-back" onclick="cerrarEstados()">← Volver</button>
+      <div class="pend-titulo" id="eo-titulo">Estado de los pedidos</div>
+    </div>
+    <div class="pend-sub" id="eo-sub">Según Tiendanube y el seguimiento del Correo / Andreani</div>
+    <div id="eo-contenido"></div>
   </div>
 
   <div id="pend-overlay" class="pend-overlay hidden">
@@ -2507,10 +2530,10 @@
           <div class="hero-value" style="font-size:28px;${estReal < 0 ? 'color:var(--danger)' : 'color:var(--success)'}">${estReal < 0 ? '-' : ''}${fmt(estReal)}</div>
           <div class="hero-margin">Flujo de Efectivo: <span style="${resultado < 0 ? 'color:#f87171' : ''}">${resultado < 0 ? '-' : ''}${fmt(resultado)}</span></div>
         </div>
-        <div class="hero-card">
+        <div class="hero-card${labelVentas === "Ventas del mes" ? " clic" : ""}"${labelVentas === "Ventas del mes" ? ` onclick="abrirEstados()" title="Ver si están empaquetados, enviados o entregados"` : ""}>
           <div class="hero-label">${labelVentas}</div>
           <div class="hero-value" style="font-size:28px">${cantidadTotal > 0 ? cantidadTotal.toLocaleString("es-AR") : "—"}</div>
-          <div class="hero-margin">pedidos pagados${pendientes > 0 ? `<br><span style="color:#f59e0b" class="pend-link" onclick="abrirPendientes()">${pendientes} pendientes de pago</span>` : ""}</div>
+          <div class="hero-margin">pedidos pagados${pendientes > 0 ? `<br><span style="color:#f59e0b" class="pend-link" onclick="event.stopPropagation();abrirPendientes()">${pendientes} pendientes de pago</span>` : ""}</div>
         </div>
       </div>
       <div class="breakdown-card">
@@ -2803,6 +2826,131 @@
   let pendSeleccion = new Set();
   let pendCola = (() => { try { return JSON.parse(localStorage.getItem("hechizo_pend_cola") || "null"); } catch (e) { return null; } })();
   function pendGuardarCola() { try { pendCola ? localStorage.setItem("hechizo_pend_cola", JSON.stringify(pendCola)) : localStorage.removeItem("hechizo_pend_cola"); } catch (e) {} }
+
+  // ===================== ESTADO DE ENTREGA =====================
+  // Resultados → tocar "Ventas del mes": cómo están los pedidos pagados de ese mes (sin empaquetar,
+  // empaquetados con / sin etiqueta, enviados, entregados) y la lista de lo que todavía no llegó,
+  // de los últimos 90 días, por días desde el pago. Los de retiro en Devoto van aparte: muchos ya
+  // se retiraron y nunca se marcaron en Tiendanube.
+  const VENTAS_ESTADOS_URL = "https://hechizo-ventas-service-production.up.railway.app/ventas/estados";
+  const EO_ESTADOS = [
+    { k: "entregado",      l: "Entregados",                   c: "var(--success)" },
+    { k: "enviado",        l: "Enviados (en camino)",         c: "#60a5fa" },
+    { k: "con_etiqueta",   l: "Empaquetados con etiqueta",    c: "#c084fc" },
+    { k: "sin_etiqueta",   l: "Empaquetados sin etiqueta",    c: "#f59e0b" },
+    { k: "sin_empaquetar", l: "Sin empaquetar",               c: "var(--danger)" },
+    { k: "para_retirar",   l: "Listos para retirar (Devoto)", c: "#9d8ec0" },
+  ];
+  const EO_ENTREGA = { domicilio: "A domicilio", sucursal: "Sucursal Correo/Andreani", devoto: "Retiro en Devoto" };
+  const EO_SEG = { en_camino: "en camino", en_sucursal: "esperando en sucursal", domicilio_cerrado: "no encontró a nadie en el domicilio", devuelto: "DEVUELTO", retirado: "entregado" };
+  let eoDatos = null, eoMes = null, eoDevotoAbierto = false;
+
+  function abrirEstados() {
+    const [a, m] = String(periodoActivo || "").split(/[,.]/);
+    eoMes = a && m ? `${parseInt(a, 10)}-${String(parseInt(m, 10)).padStart(2, "0")}` : null;
+    document.getElementById("eo-overlay").classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    history.pushState({ eo: 1 }, "");
+    cargarEstados();
+  }
+  function cerrarEstados() {
+    if (history.state && history.state.eo) history.back();
+    else { document.getElementById("eo-overlay").classList.add("hidden"); document.body.style.overflow = ""; }
+  }
+  window.addEventListener("popstate", () => {
+    if (!(history.state || {}).eo) {
+      const ov = document.getElementById("eo-overlay");
+      if (!ov.classList.contains("hidden")) { ov.classList.add("hidden"); document.body.style.overflow = ""; }
+    }
+  });
+  async function cargarEstados() {
+    const cont = document.getElementById("eo-contenido");
+    if (!eoDatos || eoDatos.mes !== eoMes) cont.innerHTML = `<div class="state-screen"><div class="spinner"></div></div>`;
+    try {
+      const r = await fetchConClave(`${VENTAS_ESTADOS_URL}?${eoMes ? "mes=" + eoMes + "&" : ""}t=${Date.now()}`, { cache: "no-store" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "Error");
+      eoDatos = j; eoMes = j.mes;
+      renderEstados();
+    } catch (e) {
+      cont.innerHTML = `<div class="pend-meta" style="padding:16px 0;text-align:center">⚠️ No se pudo leer Tiendanube: ${escHtml(e.message)}<br><button class="pend-toggle" onclick="cargarEstados()">Reintentar</button></div>`;
+    }
+  }
+  function eoDias(iso) {
+    if (!iso) return null;
+    const enAR = x => new Date(x.toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
+    const hoy = enAR(new Date()), d = enAR(new Date(iso));
+    hoy.setHours(0, 0, 0, 0); d.setHours(0, 0, 0, 0);
+    return Math.round((hoy - d) / 86400000);
+  }
+  function eoLink(p) {
+    if (p.carrier === "correo") return `https://www.correoargentino.com.ar/formularios/e-commerce?id=${encodeURIComponent(p.tracking)}`;
+    if (p.carrier === "andreani") return `https://www.andreani.com/envio/${encodeURIComponent(p.tracking)}`;
+    return null;
+  }
+  // Atrasado: sin despachar a los 4 días del pago, despachado hace 10 días o más sin llegar,
+  // o con un problema en el Correo (en sucursal, no encontró a nadie, devuelto)
+  function eoAlerta(p) {
+    if (["devuelto", "domicilio_cerrado", "en_sucursal"].includes(p.seguimiento)) return true;
+    if (p.estado === "enviado") return (eoDias(p.enviado_at || p.pagado) ?? 0) >= 10;
+    return (eoDias(p.pagado) ?? 0) >= 4;
+  }
+  function renderEstados() {
+    const j = eoDatos;
+    const MES_L = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+    const nombreMes = MES_L[+j.mes.slice(5) - 1] + (j.mes.slice(0, 4) !== String(new Date().getFullYear()) ? " " + j.mes.slice(0, 4) : "");
+    document.getElementById("eo-titulo").textContent = "Pedidos de " + nombreMes;
+    const rev = j.ultima_revision_correo ? ` · Correo revisado el ${pendDia(j.ultima_revision_correo)}` : "";
+    document.getElementById("eo-sub").textContent = "Pagados en el mes, según Tiendanube" + rev;
+
+    const delMes = j.pedidos.filter(p => (p.pagado || "").slice(0, 7) === j.mes);
+    const cuenta = (est, ent) => delMes.filter(p => p.estado === est && (!ent || p.entrega === ent)).length;
+    const total = delMes.length;
+    const cols = ["domicilio", "sucursal", "devoto"];
+    const celda = n => `<td class="${n ? "" : "cero"}">${n}</td>`;
+    let html = `<div class="eo-barra">${EO_ESTADOS.map(e => { const n = cuenta(e.k); return n ? `<span style="width:${(n / total * 100).toFixed(2)}%;background:${e.c}" title="${e.l}: ${n}"></span>` : ""; }).join("")}</div>
+      <div class="pend-card"><table class="eo-tabla">
+        <tr><th>${total} pedidos</th><th>Domicilio</th><th>Sucursal</th><th>Devoto</th><th>Total</th></tr>
+        ${EO_ESTADOS.map(e => `<tr><td><span class="eo-punto" style="background:${e.c}"></span>${e.l}</td>${cols.map(c => celda(cuenta(e.k, c))).join("")}<td><b>${cuenta(e.k)}</b></td></tr>`).join("")}
+        <tr class="tot"><td>Total</td>${cols.map(c => celda(delMes.filter(p => p.entrega === c).length)).join("")}<td>${total}</td></tr>
+      </table>
+      <div class="pend-meta" style="margin-top:8px">"Sucursal" = punto de retiro del Correo o Andreani. Si el Correo ya lo entregó cuenta como entregado aunque Tiendanube no se haya enterado.</div></div>`;
+
+    // Lo que todavía no se entregó (toda la ventana: también meses anteriores), lo más viejo arriba
+    const orden = (a, b) => (a.pagado || "").localeCompare(b.pagado || "");
+    const pend = j.pedidos.filter(p => p.estado !== "entregado");
+    const envios = pend.filter(p => p.entrega !== "devoto").sort(orden);
+    const devoto = pend.filter(p => p.entrega === "devoto").sort(orden);
+    const atrasados = envios.filter(eoAlerta).length;
+    const lbl = Object.fromEntries(EO_ESTADOS.map(e => [e.k, e.l.replace(" (Devoto)", "")]));
+    const card = p => {
+      const d = eoDias(p.pagado), al = eoAlerta(p), link = eoLink(p);
+      const est = p.estado === "enviado"
+        ? "Enviado" + (p.enviado_at ? ` hace ${eoDias(p.enviado_at)} días` : "") + (p.seguimiento ? " · " + (EO_SEG[p.seguimiento] || p.seguimiento) : "")
+        : (lbl[p.estado] || p.estado);
+      return `<div class="pend-card${al ? " vencido" : ""}"><div class="pend-cuerpo">
+        <div class="pend-edad ${al ? "vencido" : "neutro"}"><b>${d ?? "–"}</b><span>DÍAS</span></div>
+        <div class="pend-info">
+          <div class="pend-fila1"><span class="pend-nombre">${escHtml(p.nombre || "Clienta")}</span><span class="pend-meta">#${p.numero}</span></div>
+          <div class="pend-meta">${EO_ENTREGA[p.entrega] || ""} · pagó el ${pendDia(p.pagado)} · ${fmt(p.total)}</div>
+          <div class="eo-estado${al ? " alerta" : ""}">${escHtml(est)}</div>
+          ${p.ultimo_evento && p.estado === "enviado" ? `<div class="pend-meta">${escHtml(p.ultimo_evento)}${p.ultimo_evento_at ? " · " + pendDia(p.ultimo_evento_at) : ""}</div>` : ""}
+          ${link ? `<a class="pend-meta" style="display:inline-block;color:var(--accent);text-decoration:none" target="_blank" href="${link}">Ver seguimiento ›</a>` : ""}
+        </div></div></div>`;
+    };
+    html += `<div class="pend-seccion vencido" style="margin-top:24px"><span>Sin entregar (${envios.length})</span><small>${atrasados ? atrasados + " atrasados · " : ""}últimos 90 días</small></div>`;
+    html += envios.length ? `<div class="pend-lista">${envios.map(card).join("")}</div>`
+      : `<div class="pend-meta" style="padding:12px 0;text-align:center">Todo lo enviado ya llegó ✨</div>`;
+    html += `<div class="pend-meta" style="margin-top:8px">Días desde el pago. En rojo: sin despachar a los 4 días, despachado hace 10 días o más sin llegar, o con un problema en el Correo.</div>`;
+
+    const totDev = devoto.reduce((a, p) => a + (p.total || 0), 0);
+    html += `<button class="pend-plegable" style="margin-top:20px" onclick="eoDevotoAbierto=!eoDevotoAbierto;renderEstados()">
+        <div class="pend-seccion efectivo" style="margin:0 0 4px"><span>${eoDevotoAbierto ? "▾" : "▸"} Retiro en Devoto sin marcar (${devoto.length})</span><small>${fmt(totDev)}</small></div>
+        <div class="pend-meta">Muchos ya se retiraron y no se marcaron en Tiendanube: no cuentan como atrasados.</div></button>`;
+    if (eoDevotoAbierto && devoto.length) html += `<div class="pend-lista" style="margin-top:10px">${devoto.map(p => `<div class="pend-card"><div class="pend-fila1"><span class="pend-nombre">${escHtml(p.nombre || "Clienta")}</span><span class="pend-meta">#${p.numero} · ${eoDias(p.pagado)} días</span></div><div class="pend-meta">${lbl[p.estado] || p.estado} · pagó el ${pendDia(p.pagado)} · ${fmt(p.total)}</div></div>`).join("")}</div>`;
+    html += `<button class="pend-toggle" style="margin-top:14px" onclick="cargarEstados()">↻ Actualizar</button>`;
+    document.getElementById("eo-contenido").innerHTML = html;
+  }
 
   function escHtml(s) {
     return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
