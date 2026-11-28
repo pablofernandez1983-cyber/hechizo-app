@@ -583,7 +583,9 @@
           <div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva cada mes a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>
         </div>
         <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}${costoReal ? " Costo de mercadería estimado: ventas minoristas y mayoristas ÷ 2,8 (no incluye las ventas manuales del bot)." : ""}${PR ? ` Con proyección: ${PR.curso ? mesLabel(PR.curso).toLowerCase() + " completo" : ""}${PR.curso && PR.meses.length > 1 ? " y " : ""}${PR.meses.filter(m => m !== PR.curso).map(m => mesLabel(m).toLowerCase()).join(", ")} estimados (ventas del modelo de pronóstico; el resto de los rubros según los últimos 3 meses; publicidad como el promedio de los últimos 3 meses; fijos como el último mes, con aguinaldo en diciembre).` : verProy && pnlUI.proy ? " No se pudo calcular la proyección." : ""}</div>
-        <div class="tbl-wrap pnl-wrap"><table class="pnl"><thead></thead><tbody></tbody></table></div>`;
+        <div data-r="res-graf"></div>
+        <div class="tbl-wrap pnl-wrap"><table class="pnl"><thead></thead><tbody></tbody></table></div>
+        <div data-r="res-yoy" style="margin-top:16px"></div>`;
 
       const $thead = el.querySelector("thead"), $tbody = el.querySelector("tbody");
       $thead.innerHTML = `<tr><th>Concepto (en $)</th>${cols.map(c => `<th class="${c.curso ? "en-curso" : ""}${c.tot ? " col-tot" : ""}${c.proy ? " proy" : ""}" title="${c.proy ? "Incluye proyección" : c.curso ? "Período en curso" : ""}">${esc(c.label)}${c.curso && !c.proy ? " •" : ""}${c.proy ? ' <span class="proy-tag">proy.</span>' : ""}</th>`).join("")}</tr>`;
@@ -608,6 +610,70 @@
         ? `<tr class="sub"><td title="El resultado de siempre, con las compras del mes como costo">Resultado con compras</td>${agCompras.map(a => `<td class="${a.resultado < 0 ? "neg" : ""}">${num(a.resultado)}</td>`).join("")}</tr>`
         : `<tr class="sub"><td title="Resultado sumando compras y restando un costo estimado de ventas/2,8">Est. resultado real</td>${ag.map(a => `<td class="${a.estReal < 0 ? "neg" : ""}">${num(a.estReal)}</td>`).join("")}</tr>`;
       $tbody.innerHTML = html;
+
+      // ── Gráficos del estado de resultados (siguen año / todos los años, AxI, costo y proyección)
+      const SER_EGR = [
+        { key: "Costo de Mercaderia", label: "Mercadería", color: "var(--s1)" },
+        { key: "Gastos por Ventas", label: "Comisiones", color: "var(--s2)" },
+        { key: "Gastos de Comercializacion", label: "Envíos", color: "var(--s3)" },
+        { key: "Publicidad", label: "Publicidad", color: "var(--s4)" },
+        { key: "otros", label: "Impuestos y administración", color: "var(--s5)" },
+      ];
+      const egr = (a, k) => -(k === "otros" ? (a.porCat["Impuestos"] || 0) + (a.porCat["Gastos de Administracion"] || 0) : (a.porCat[k] || 0));
+      const agC = ag.slice(0, -1);   // sin la columna de total
+      const catsR = columnas.map(c => ({ label: (pnlUI.modo === "anual" ? `Año ${c.label}` : `${MESES_L[MESES.indexOf(c.label)] || c.label} ${pnlUI.modo}`) + (c.proy ? " (proyectado)" : c.curso ? " (en curso)" : ""), corto: c.label }));
+      const elG = el.querySelector('[data-r="res-graf"]');
+      elG.innerHTML = `
+        <div class="card"><div class="chart-head"><h3>Ingresos, egresos y resultado</h3><span class="spacer"></span>${leyenda([...SER_EGR, { label: "Ingresos", color: "var(--text)" }, { label: "Resultado neto", color: "var(--success)" }])}</div>
+          <div class="chart" data-r="rg-1"></div>
+          <div class="chart-note">Barras = egresos por categoría. Líneas = ingresos y resultado neto (todo en la misma escala). ${columnas.some(c => c.proy) ? "Lo proyectado va clarito." : ""}</div></div>
+        <div class="grid2">
+          <div class="card"><div class="chart-head"><h3>Margen sobre ingresos</h3></div><div class="chart" data-r="rg-2"></div></div>
+          <div class="card"><div class="chart-head"><h3>¿En qué se va cada $100 de ingresos?</h3></div><div class="chart" data-r="rg-3"></div>
+            <div class="chart-note">Cuánto de cada $100 que entra se va en cada categoría; lo que queda arriba es el resultado.</div></div>
+        </div>`;
+      const elY = el.querySelector('[data-r="res-yoy"]');
+      const anios = P.anios, serAnios = anios.map((a, i) => ({ key: a, label: a, color: `var(--s${(i % 5) + 1})` }));
+      const yoy = (a, mi, campo) => {
+        const km = `${a}-${String(mi + 1).padStart(2, "0")}`;
+        if (!P.meses.includes(km) || (km >= kmHoy && !esProy(km))) return null;
+        const g = agregados(P, [km]); return campo === "res" ? g.resultado : g.margen;
+      };
+      elY.innerHTML = `
+        <div class="grid2">
+          <div class="card"><div class="chart-head"><h3>Resultado neto, año contra año</h3><span class="spacer"></span>${leyenda(serAnios)}</div><div class="chart" data-r="ry-1"></div></div>
+          <div class="card"><div class="chart-head"><h3>Margen sobre ingresos, año contra año</h3></div><div class="chart" data-r="ry-2"></div>
+            <div class="chart-note">Un porcentaje no cambia con el AxI. ${PR ? "Incluye lo proyectado." : "No incluye el mes en curso."}</div></div>
+        </div>`;
+      const dibujarRes = () => {
+        graficoBarrasLinea(el.querySelector('[data-r="rg-1"]'), {
+          cats: catsR, series: SER_EGR, valor: (i, k) => egr(agC[i], k),
+          lineas: [
+            { key: "ing", label: "Ingresos", color: "var(--text)", valor: i => agC[i].ingresos },
+            { key: "res", label: "Resultado neto", color: "var(--success)", valor: i => agC[i].resultado },
+          ],
+          enCurso: i => !!(columnas[i].proy || columnas[i].curso), fmtY: moneyK, fmtV: money,
+          extraTip: i => `<div class="tot"><span>Margen</span><span>${pct(agC[i].margen)}</span></div>`,
+        });
+        graficoLineasPct(el.querySelector('[data-r="rg-2"]'), {
+          cats: catsR, series: [{ key: "m", label: "Margen", color: "var(--success)", ancho: 2.5 }],
+          valor: i => agC[i].margen, fmtV: (v, i) => `${pct(v)} · resultado ${money(agC[i].resultado)}`,
+        });
+        graficoApilado(el.querySelector('[data-r="rg-3"]'), {
+          cats: catsR, pct: true, fmtY: moneyK, fmtV: money,
+          series: [...SER_EGR, { key: "res", label: "Resultado", color: "var(--success)" }],
+          valor: (i, k) => k === "res" ? Math.max(0, agC[i].resultado) : egr(agC[i], k),
+        });
+        graficoLineas(el.querySelector('[data-r="ry-1"]'), {
+          cats: MESES.map((m, i) => ({ label: MESES_L[i], corto: m })), series: serAnios,
+          valor: (mi, a) => yoy(a, mi, "res"), fmtY: moneyK, fmtV: money,
+        });
+        graficoLineas(el.querySelector('[data-r="ry-2"]'), {
+          cats: MESES.map((m, i) => ({ label: MESES_L[i], corto: m })), series: serAnios,
+          valor: (mi, a) => yoy(a, mi, "mar"), fmtY: v => nf2.format(Math.round(v * 1000) / 10) + "%", fmtV: v => pct(v),
+        });
+      };
+      if (agC.length > 1) { dibujarRes(); alRedimensionar = dibujarRes; } else { elG.innerHTML = ""; }
 
       $tbody.addEventListener("click", e => {
         const cell = e.target.closest("td.cell");
@@ -762,35 +828,86 @@
       <div class="kpi"><div class="kpi-l">Descuentos</div><div class="kpi-v">${sub ? pct(dto / sub) : "–"}</div></div>`;
   }
 
-  function graficoDiario(el, filas, desde, hasta) {
+  // Gráficos de Ventas a partir de las órdenes (siguen los filtros de la tabla). Por día hasta 62 días; si no, por mes.
+  function graficosVentas(cont, filas, desde, hasta, ax) {
     const dias = (new Date(hasta) - new Date(desde)) / 864e5 + 1;
     const porMes = dias > 62;
-    const key = r => porMes ? String(r.fecha).slice(0, 7) : String(r.fecha).slice(0, 10);
-    const m = new Map();
-    if (!porMes) for (let t = new Date(desde + "T12:00"); iso(t) <= hasta; t = new Date(t.getTime() + 864e5)) m.set(iso(t), 0);
-    filas.forEach(r => m.set(key(r), (m.get(key(r)) || 0) + (+r.total || 0)));
-    const pts = [...m.entries()].sort();
-    if (pts.length < 2 || pts.length > 400) { el.innerHTML = ""; return; }
-    const max = Math.max(...pts.map(p => p[1]), 1);
-    const paso = Math.ceil(pts.length / 16);
-    el.innerHTML = `<div class="card"><h3>Facturación por ${porMes ? "mes" : "día"}</h3>
-      <div class="minibars">${pts.map(([k, v]) => `<div style="height:${v / max * 100}%" title="${porMes ? mesLabel(k) : fecha(k)}: ${money(v)}"></div>`).join("")}</div>
-      <div class="minibars-lbl">${pts.map(([k], i) => `<span>${i % paso === 0 ? (porMes ? MESES[+k.slice(5) - 1] + " " + k.slice(2, 4) : k.slice(8)) : ""}</span>`).join("")}</div></div>`;
+    const clave = r => porMes ? String(r.fecha).slice(0, 7) : String(r.fecha).slice(0, 10);
+    const G = new Map();
+    if (porMes) { for (let km = desde.slice(0, 7); km <= hasta.slice(0, 7); km = kmSumar(km, 1)) G.set(km, { t: 0, n: 0, u: 0 }); }
+    else for (let t = new Date(desde + "T12:00"); iso(t) <= hasta; t = new Date(t.getTime() + 864e5)) G.set(iso(t), { t: 0, n: 0, u: 0 });
+    filas.forEach(r => {
+      const k = clave(r); const g = G.get(k) || { t: 0, n: 0, u: 0 };
+      g.t += (+r.total || 0) * ax.fx(String(r.fecha).slice(0, 7)); g.n += 1; g.u += (+r.unidades || 0); G.set(k, g);
+    });
+    const ks = [...G.keys()].sort(), V = ks.map(k => G.get(k));
+    const cats = ks.map(k => porMes
+      ? { label: mesLabel(k) + (k === ax.kmHoy ? " (en curso)" : ""), corto: kmCorto(k) }
+      : { label: fecha(k), corto: `${+k.slice(8)}/${+k.slice(5, 7)}` });
+    const unidad = porMes ? "mes" : "día";
+    cont.innerHTML = `
+      <div class="grid2">
+        <div class="card"><div class="chart-head"><h3>Facturación por ${unidad}</h3></div><div class="chart" data-r="g-fac"></div></div>
+        <div class="card"><div class="chart-head"><h3>Cantidad de ventas por ${unidad}</h3></div><div class="chart" data-r="g-cant"></div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><div class="chart-head"><h3>Ticket promedio por ${unidad}</h3></div><div class="chart" data-r="g-tick"></div></div>
+        <div class="card"><div class="chart-head"><h3>Unidades por orden</h3></div><div class="chart" data-r="g-upo"></div></div>
+      </div>
+      <div data-r="g-datos" style="margin:-8px 0 16px"></div>`;
+    const dibujar = () => {
+      if (ks.length < 2) { cont.innerHTML = ""; return; }
+      const abrirDia = porMes ? null : ci => abrir(vistaVentas({ desde: ks[ci], hasta: ks[ci] }, `Ventas · ${fecha(ks[ci])}`));
+      const abrirMes = porMes ? ci => abrir(vistaVentas({ desde: `${ks[ci]}-01`, hasta: finDeMes(ks[ci]) }, `Ventas · ${mesLabel(ks[ci])}`)) : abrirDia;
+      graficoApilado(cont.querySelector('[data-r="g-fac"]'), {
+        cats, series: [{ key: "t", label: "Facturado", color: "var(--s1)" }], valor: ci => V[ci].t, fmtY: moneyK, fmtV: money, onClick: abrirMes,
+      });
+      graficoApilado(cont.querySelector('[data-r="g-cant"]'), {
+        cats, series: [{ key: "n", label: "Ventas (órdenes)", color: "var(--s2)" }], valor: ci => V[ci].n, fmtY: v => nf0.format(v), fmtV: v => nf0.format(v) + " órdenes", onClick: abrirMes,
+      });
+      graficoLineas(cont.querySelector('[data-r="g-tick"]'), {
+        cats, series: [{ key: "k", label: "Ticket", color: "var(--s1)" }],
+        valor: ci => V[ci].n ? V[ci].t / V[ci].n : null, fmtY: moneyK, fmtV: (v, ci) => `${money(v)} · ${nf0.format(V[ci].n)} órdenes`,
+      });
+      graficoLineas(cont.querySelector('[data-r="g-upo"]'), {
+        cats, series: [{ key: "u", label: "Unidades", color: "var(--s3)" }],
+        valor: ci => V[ci].n ? V[ci].u / V[ci].n : null, fmtY: v => nf2.format(v), fmtV: (v, ci) => `${nf2.format(v)} por orden · ${nf0.format(V[ci].u)} en total`,
+      });
+    };
+    dibujar();
+    if (ks.length >= 2) cont.querySelector('[data-r="g-datos"]').innerHTML = verDatos(
+      [{ key: "m", label: porMes ? "Mes" : "Día" }, { key: "n", label: "Órdenes", num: true, fmt: v => nf0.format(v) }, { key: "t", label: "Facturado", num: true, fmt: money },
+       { key: "k", label: "Ticket promedio", num: true, fmt: money }, { key: "u", label: "Unidades", num: true, fmt: v => nf0.format(v) }, { key: "upo", label: "Unidades por orden", num: true, fmt: v => nf2.format(v) }],
+      ks.map((k, i) => ({ m: cats[i].label, n: V[i].n, t: V[i].t, k: V[i].n ? V[i].t / V[i].n : 0, u: V[i].u, upo: V[i].n ? V[i].u / V[i].n : 0 })).reverse());
+    return dibujar;
   }
 
   function vistaVentas(rango = ventasRango, titulo = "Ventas", filtros = null) {
     return { sec: "ventas", titulo, render: el => {
-      el.innerHTML = `<div class="page-title">${esc(titulo)}</div><div class="page-sub">Órdenes pagadas de Tiendanube. Tocá una para ver sus productos.</div>
-        <div data-r="rango"></div><div class="kpis" data-r="kpis"></div><div data-r="graf"></div><div data-r="tabla"></div>`;
+      el.innerHTML = `<div class="page-title">${esc(titulo)}</div><div class="page-sub">Órdenes pagadas de Tiendanube. Tocá una para ver sus productos. Los gráficos siguen los filtros de la tabla.</div>
+        <div data-r="rango"></div>
+        <div class="toolbar" style="margin-top:-4px"><span class="count" data-r="nota-axi"></span><span class="spacer"></span>${htmlAxi()}</div>
+        <div class="kpis" data-r="kpis"></div><div data-r="graf"></div><div data-r="calor"></div><div data-r="tabla"></div>`;
+      let filasAct = [], todas = [], ax = null, redibujar = [];
+      alRedimensionar = () => redibujar.forEach(f => f && f());
+      const pintar = () => {
+        const g = graficosVentas(el.querySelector('[data-r="graf"]'), filasAct, rango.desde, rango.hasta, ax);
+        redibujar[0] = g;
+      };
       const cargar = async () => {
         const $t = el.querySelector('[data-r="tabla"]'); cargando($t);
         try {
-          const j = await api(`/web/ventas?desde=${rango.desde}&hasta=${rango.hasta}`);
-          graficoDiario(el.querySelector('[data-r="graf"]'), j.filas, rango.desde, rango.hasta);
+          const [j, a] = await Promise.all([api(`/web/ventas?desde=${rango.desde}&hasta=${rango.hasta}`), ctxAxi()]);
+          ax = a; todas = j.filas; filasAct = j.filas;
+          el.querySelector('[data-r="nota-axi"]').textContent = ax.nota + " Cantidades y unidades no cambian.";
+          pintar();
+          seccionCuandoCompran(el.querySelector('[data-r="calor"]'), rango.desde, rango.hasta).then(f => redibujar[1] = f);
           tabla($t, { columnas: C_ORDENES, filas: j.filas, exportar: `Ventas ${rango.desde} a ${rango.hasta}`, extraBusqueda: ["email", "medio_pago"], filtrosIniciales: filtros,
-            onRow: r => abrir(vistaOrden(r.orden_id)), onFiltrar: f => kpisVentas(el.querySelector('[data-r="kpis"]'), f) });
+            onRow: r => abrir(vistaOrden(r.orden_id)),
+            onFiltrar: f => { kpisVentas(el.querySelector('[data-r="kpis"]'), f); filasAct = f; if (ax) pintar(); } });
         } catch (e) { errorEn($t, e); }
       };
+      bindAxi(el, async () => { ax = await ctxAxi(); el.querySelector('[data-r="nota-axi"]').textContent = ax.nota + " Cantidades y unidades no cambian."; pintar(); });
       selectorRango(el.querySelector('[data-r="rango"]'), rango, cargar);
       cargar();
     }};
@@ -846,11 +963,24 @@
   function vistaProductos() {
     return { sec: "productos", titulo: "Productos", render: el => {
       el.innerHTML = `<div class="page-title">Productos más vendidos</div><div class="page-sub">Tocá un producto para ver variantes, evolución y órdenes.</div>
-        <div data-r="rango"></div><div data-r="tabla"></div>`;
+        <div data-r="rango"></div>
+        <div class="grid2">
+          <div class="card"><div class="chart-head"><h3>Top 15 por facturado</h3><span class="count">en el período elegido</span></div><div data-r="top-f"></div></div>
+          <div class="card"><div class="chart-head"><h3>Top 15 por unidades</h3><span class="count">en el período elegido</span></div><div data-r="top-u"></div></div>
+        </div>
+        <div data-r="cambio"></div>
+        <div data-r="tabla"></div>`;
+      let redib = null;
+      alRedimensionar = () => redib && redib();
+      seccionProdCambio(el.querySelector('[data-r="cambio"]')).then(f => redib = f);
       const cargar = async () => {
         const $t = el.querySelector('[data-r="tabla"]'); cargando($t);
         try {
           const j = await api(`/web/productos?desde=${prodRango.desde}&hasta=${prodRango.hasta}`);
+          const abrirP = f => abrir(vistaProducto(f.id, f.label));
+          const top = campo => j.filas.slice().sort((a, b) => b[campo] - a[campo]).slice(0, 15).map(r => ({ id: r.producto_id, label: r.producto, v: +r[campo] || 0 }));
+          rankingBarras(el.querySelector('[data-r="top-f"]'), top("facturado"), money, abrirP);
+          rankingBarras(el.querySelector('[data-r="top-u"]'), top("unidades"), v => nf0.format(v) + " u", abrirP);
           tabla($t, { columnas: [
               { key: "producto", label: "Producto", tipo: "texto", wrap: true },
               { key: "unidades", label: "Unidades", tipo: "int" },
@@ -899,11 +1029,61 @@
   // ═══════════════════ CLIENTES ═══════════════════
   const cliRango = (() => { const h = hoyAR(); return { desde: `${h.getFullYear()}-01-01`, hasta: iso(h) }; })();
 
+  // Clientes nuevos / recurrentes por mes (siguen el período elegido; si es corto, últimos 12 meses) + recompra
+  async function seccionClientes(cont, desde, hasta) {
+    let A, ax;
+    try { [A, ax] = await Promise.all([analisis(), ctxAxi()]); } catch (e) { cont.innerHTML = ""; return null; }
+    let dK = desde.slice(0, 7), hK = hasta.slice(0, 7);
+    if (kmSumar(dK, 2) > hK) dK = kmSumar(hK, -11);
+    const meses = A.mensual.filter(r => r.mes >= dK && r.mes <= hK);
+    const cats = meses.map(r => ({ label: mesLabel(r.mes) + (r.mes === ax.kmHoy ? " (en curso)" : ""), corto: kmCorto(r.mes), km: r.mes }));
+    const rec = A.recompra || {};
+    cont.innerHTML = `
+      <div class="grid2">
+        <div class="card"><div class="chart-head"><h3>Clientes nuevos y recurrentes</h3><span class="spacer"></span>${leyenda(SER_CLI)}</div>
+          <div class="chart" data-r="cli"></div><div data-r="cli-datos"></div></div>
+        <div class="card"><div class="chart-head"><h3>Facturado por clientes nuevos y recurrentes</h3><span class="spacer"></span>${leyenda(SER_CLI)}</div>
+          <div class="chart" data-r="cli-f"></div><div class="chart-note">${esc(ax.nota)}</div></div>
+      </div>
+      <div class="card"><h3>Recompra (historial completo)</h3>
+        <div class="kpis" style="margin:0">
+          <div class="kpi"><div class="kpi-l">Clientes únicos</div><div class="kpi-v">${nf0.format(rec.clientes || 0)}</div></div>
+          <div class="kpi"><div class="kpi-l">Volvieron a comprar</div><div class="kpi-v">${pct(rec.clientes ? rec.volvieron / rec.clientes : null)}</div><div class="count">${nf0.format(rec.volvieron || 0)} clientes</div></div>
+          <div class="kpi"><div class="kpi-l">Compras por cliente</div><div class="kpi-v">${nf2.format(rec.compras_prom || 0)}</div></div>
+          <div class="kpi"><div class="kpi-l">Días hasta la 2ª compra</div><div class="kpi-v">${rec.dias_a_segunda != null ? nf0.format(rec.dias_a_segunda) : "–"}</div><div class="count">mediana</div></div>
+        </div>
+        <div class="chart-note">Un cliente = un email (o el nombre si no tiene email). "Nuevo" = su primera compra fue ese mes.</div></div>`;
+    const dibujar = () => {
+      graficoApilado(cont.querySelector('[data-r="cli"]'), {
+        cats, series: SER_CLI, valor: (ci, k) => k === "nuevos" ? +meses[ci].clientes_nuevos : meses[ci].clientes - meses[ci].clientes_nuevos,
+        fmtY: v => nf0.format(v), fmtV: v => nf0.format(v) + " clientes",
+        onClick: ci => abrir(vistaVentas({ desde: `${cats[ci].km}-01`, hasta: finDeMes(cats[ci].km) }, `Ventas · ${cats[ci].label}`)),
+      });
+      graficoApilado(cont.querySelector('[data-r="cli-f"]'), {
+        cats, series: SER_CLI, valor: (ci, k) => (k === "nuevos" ? +meses[ci].total_nuevos : meses[ci].total - meses[ci].total_nuevos) * ax.fx(cats[ci].km),
+        fmtY: moneyK, fmtV: money,
+      });
+    };
+    dibujar();
+    cont.querySelector('[data-r="cli-datos"]').innerHTML = verDatos(
+      [{ key: "m", label: "Mes" }, { key: "c", label: "Clientes", num: true, fmt: v => nf0.format(v) }, { key: "n", label: "Nuevos", num: true, fmt: v => nf0.format(v) },
+       { key: "p", label: "% nuevos", num: true, fmt: v => pct(v) }, { key: "tn", label: "Facturado por nuevos", num: true, fmt: money }],
+      meses.map((r, ci) => ({ m: cats[ci].label, c: r.clientes, n: r.clientes_nuevos, p: r.clientes ? r.clientes_nuevos / r.clientes : 0, tn: r.total_nuevos * ax.fx(r.mes) })).reverse());
+    return dibujar;
+  }
+
   function vistaClientes() {
     return { sec: "clientes", titulo: "Clientes", render: el => {
       el.innerHTML = `<div class="page-title">Clientes</div><div class="page-sub">Agrupados por email. Tocá uno para ver todas sus compras.</div>
-        <div data-r="rango"></div><div data-r="tabla"></div>`;
+        <div data-r="rango"></div>
+        <div class="toolbar" style="margin-top:-4px"><span class="spacer"></span>${htmlAxi()}</div>
+        <div data-r="graf"></div><div data-r="tabla"></div>`;
+      let redib = null;
+      alRedimensionar = () => redib && redib();
+      const graficos = () => seccionClientes(el.querySelector('[data-r="graf"]'), cliRango.desde, cliRango.hasta).then(f => redib = f);
+      bindAxi(el, graficos);
       const cargar = async () => {
+        graficos();
         const $t = el.querySelector('[data-r="tabla"]'); cargando($t);
         try {
           const j = await api(`/web/clientes?desde=${cliRango.desde}&hasta=${cliRango.hasta}`);
@@ -1259,8 +1439,9 @@
       cargando(el);
       const hoy = hoyAR(), kmHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
       let j; try { j = await api(`/web/cobranzas?desde=2022-01&hasta=${kmHoy}`); } catch (e) { return errorEn(el, e); }
-      const D = {};  // D[km][forma] = { cobrado, ordenes }
-      j.filas.forEach(f => { (D[f.mes] ||= {})[f.forma] = { cobrado: +f.cobrado || 0, ordenes: f.ordenes }; });
+      const ax = await ctxAxi();
+      const D = {};  // D[km][forma] = { cobrado, ordenes } (cobrado en pesos de hoy si AxI está prendido)
+      j.filas.forEach(f => { (D[f.mes] ||= {})[f.forma] = { cobrado: (+f.cobrado || 0) * ax.fx(f.mes), ordenes: f.ordenes }; });
       const anios = [...new Set(Object.keys(D).map(k => k.slice(0, 4)))].sort();
 
       const kmMenos = (km, k) => { const [a, mm] = km.split("-").map(Number); const d = new Date(a, mm - 1 - k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
@@ -1272,7 +1453,7 @@
       }
       const P = periodos();
       const val = (pi, forma) => P[pi].meses.reduce((a, k) => a + (D[k]?.[forma]?.cobrado || 0), 0);
-      const com = (pi, rubro) => P[pi].meses.reduce((a, k) => a + -(j.comisiones[k]?.[rubro] || 0), 0);
+      const com = (pi, rubro) => P[pi].meses.reduce((a, k) => a + -(j.comisiones[k]?.[rubro] || 0) * ax.fx(k), 0);
       const costo = (pi, forma, rubro) => { const c = val(pi, forma); const x = com(pi, rubro); return c > 0 && x ? x / c : null; };
 
       // KPIs del período elegido
@@ -1289,7 +1470,9 @@
           <button class="chip${cobUI.modo === "u12" ? " active" : ""}" data-m="u12">Últimos 12 meses</button>
           ${anios.map(a => `<button class="chip${cobUI.modo === a ? " active" : ""}" data-m="${a}">${a}</button>`).join("")}
           <button class="chip${cobUI.modo === "anual" ? " active" : ""}" data-m="anual">Por año</button>
+          <span class="spacer"></span>${htmlAxi()}
         </div>
+        <div class="count" style="margin:-4px 0 12px">${esc(ax.nota)} Los % no cambian.</div>
         <div class="kpis">
           <div class="kpi"><div class="kpi-l">Cobrado · ${esc(nombreModo)}</div><div class="kpi-v">${money(total)}</div></div>
           ${FORMAS.filter(f => totF(f.key)).map(f => `<div class="kpi"><div class="kpi-l"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${f.color};margin-right:6px"></i>${esc(f.label || f.key)}</div><div class="kpi-v">${pct(total ? totF(f.key) / total : 0)}</div><div class="count">${money(totF(f.key))}</div></div>`).join("")}
@@ -1350,6 +1533,7 @@
       });
 
       el.querySelectorAll("[data-m]").forEach(b => b.addEventListener("click", () => { cobUI.modo = b.dataset.m; render(); }));
+      bindAxi(el, render);
       el.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => { cobUI.vista = b.dataset.v; render(); }));
     }};
   }
@@ -1373,8 +1557,9 @@
       cargando(el);
       if (!catCache) { try { catCache = await api("/web/categorias"); } catch (e) { return errorEn(el, e); } }
       const kmHoy = catCache.hoy.slice(0, 7);
-      // fila: [mes, grupo, sub, tipo, edad, p, unidades, facturado]
-      const R = catCache.filas;
+      const ax = await ctxAxi();
+      // fila: [mes, grupo, sub, tipo, edad, p, unidades, facturado] (facturado llevado a pesos de hoy si AxI está prendido)
+      const R = ax.conAxi ? catCache.filas.map(r => [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7] * ax.fx(r[0])]) : catCache.filas;
       const mesesData = [...new Set(R.map(r => r[0]))].sort();
       const primerMes = mesesData[0] || kmHoy;
       const anios = [...new Set(mesesData.map(k => k.slice(0, 4)))];
@@ -1449,7 +1634,9 @@
             ${presets.map(([l, d, h]) => `<button class="chip${U.d === d && U.h === h ? " active" : ""}" data-pd="${d}" data-ph="${h}">${l}</button>`).join("")}
             <span style="width:6px"></span>
             <select data-r="d">${opcMes(U.d)}</select> <span class="count">a</span> <select data-r="h">${opcMes(U.h)}</select>
+            <span class="spacer"></span>${htmlAxi()}
           </div>
+          <div class="count" style="margin:-2px 0 8px">${esc(ax.nota)}</div>
           <div class="toolbar" style="margin:0">
             <select data-r="tipo">${[["todos", "Clientas: todas"], ["minorista", "Minoristas"], ["mayorista", "Mayoristas"]].map(([v, l]) => `<option value="${v}"${U.tipo === v ? " selected" : ""}>${l}</option>`).join("")}</select>
             <select data-r="edad"><option value="">Edad: todas</option>${[...EDADES, "s/d"].map(e => `<option value="${e}"${U.edad === e ? " selected" : ""}>${EDAD_LBL[e]}</option>`).join("")}</select>
@@ -1542,6 +1729,7 @@
       el.querySelectorAll("[data-g]").forEach(b => b.addEventListener("click", () => set("gran", b.dataset.g)));
       el.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => set("vista", b.dataset.v)));
       el.querySelectorAll("[data-mx]").forEach(b => b.addEventListener("click", () => set("matriz", b.dataset.mx)));
+      bindAxi(el, render);
     }};
   }
 
@@ -1631,11 +1819,106 @@
 
   // axi = ajuste por inflación Hechizo (índice de precios propio, /forecast/indice-hechizo, el mismo
   // que usa Estadísticas en la app del celu). Prendido por defecto; se recuerda en este navegador.
-  const grUI = { rango: "12", dias: 90, prodPor: "unidades",
+  const grUI = { rango: "12", dias: 90, prodPor: "unidades", desde: null, hasta: null,
     agencia: (() => { try { return localStorage.getItem("hechizo_web_pv_agencia") !== "0"; } catch (e) { return true; } })(),
     axi: (() => { try { return localStorage.getItem("hechizo_web_axi") !== "0"; } catch (e) { return true; } })() };
   const DIAS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
   const DIAS_L = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+
+  // ═══════════════════ piezas compartidas entre solapas ═══════════════════
+  const kmDe = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const kmSumar = (km, k) => { const [a, mm] = km.split("-").map(Number); return kmDe(new Date(a, mm - 1 + k, 1)); };
+  const kmCorto = km => MESES[+km.slice(5) - 1] + " " + km.slice(2, 4);
+
+  // AxI compartido por todas las solapas (mismo botón y misma preferencia)
+  async function ctxAxi() {
+    const kmHoy = kmDe(hoyAR());
+    const IX = grUI.axi ? await indiceHechizo() : null;
+    const idx = IX && IX.meses ? IX.meses : null;
+    const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).filter(k => k <= kmHoy).sort().pop()]) : null;
+    const conAxi = !!(grUI.axi && idx && idxHoy);
+    const fx = km => conAxi && idx[km] ? idxHoy / idx[km] : 1;
+    const hoy = hoyAR();
+    const nota = conAxi ? `Montos en pesos de ${MESES_L[hoy.getMonth()]} ${hoy.getFullYear()} (ajustados por inflación Hechizo).`
+      : grUI.axi ? "Montos en pesos de cada mes (no se pudo leer el índice de inflación)." : "Montos en pesos de cada mes, sin ajustar por inflación.";
+    return { kmHoy, conAxi, fx, nota };
+  }
+  const htmlAxi = () => `<div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva los montos a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>`;
+  function bindAxi(el, alCambiar) {
+    el.querySelectorAll("[data-axi]").forEach(b => b.addEventListener("click", () => {
+      grUI.axi = b.dataset.axi === "1";
+      try { localStorage.setItem("hechizo_web_axi", grUI.axi ? "1" : "0"); } catch (e) {}
+      el.querySelectorAll("[data-axi]").forEach(x => x.classList.toggle("on", (x.dataset.axi === "1") === grUI.axi));
+      alCambiar();
+    }));
+  }
+
+  let _analisis = null;
+  async function analisis() {
+    if (_analisis && Date.now() - _analisis.t < 10 * 60e3) return _analisis.d;
+    const d = await api("/web/analisis"); _analisis = { t: Date.now(), d }; return d;
+  }
+
+  // ¿Cuándo compran? (día × hora) para un rango de fechas
+  async function seccionCuandoCompran(cont, desde, hasta) {
+    cont.innerHTML = `<div class="card"><div class="chart-head"><h3>¿Cuándo compran?</h3><span class="count">hora de Argentina</span></div>
+      <div class="chart" data-r="calor"></div><div data-r="calor-dias" class="chart-note"></div><div data-r="calor-datos"></div></div>`;
+    let DH; try { DH = await api(`/web/dia-hora?desde=${desde}&hasta=${hasta}`); } catch (e) { cont.querySelector('[data-r="calor"]').innerHTML = `<div class="count">No se pudo cargar.</div>`; return null; }
+    const celdas = DIAS.map(() => Array.from({ length: 24 }, () => ({ ordenes: 0, total: 0 })));
+    DH.filas.forEach(f => { const c = celdas[f.dow - 1][f.hora]; c.ordenes += f.ordenes; c.total += f.total; });
+    const porDia = celdas.map(r => r.reduce((a, c) => a + c.ordenes, 0)), tot = porDia.reduce((a, b) => a + b, 0);
+    const porHora = Array.from({ length: 24 }, (_, h) => celdas.reduce((a, r) => a + r[h].ordenes, 0));
+    const topDia = porDia.indexOf(Math.max(...porDia)), topHora = porHora.indexOf(Math.max(...porHora));
+    const dibujar = () => mapaCalor(cont.querySelector('[data-r="calor"]'), { dias: DIAS, diasL: DIAS_L, celdas });
+    dibujar();
+    cont.querySelector('[data-r="calor-dias"]').innerHTML = tot
+      ? `Día con más compras: <b>${DIAS_L[topDia]}</b> (${pct(porDia[topDia] / tot)}). Franja horaria pico: <b>${topHora} a ${topHora + 1} h</b>. ${nf0.format(tot)} órdenes.`
+      : "Sin datos de hora para este período.";
+    cont.querySelector('[data-r="calor-datos"]').innerHTML = verDatos(
+      [{ key: "d", label: "Día" }, ...Array.from({ length: 24 }, (_, h) => ({ key: h, label: h + "h", num: true })), { key: "t", label: "Total", num: true }],
+      DIAS_L.map((d, di) => ({ d, ...Object.fromEntries(celdas[di].map((c, h) => [h, c.ordenes])), t: porDia[di] })));
+    return dibujar;
+  }
+
+  // Productos que suben y bajan (últimos N días contra los N anteriores)
+  async function seccionProdCambio(cont) {
+    cont.innerHTML = `<div class="card"><div class="chart-head"><h3>Productos que suben y bajan</h3><span class="spacer"></span>
+        ${[30, 90, 180].map(d => `<button class="chip${grUI.dias === d ? " active" : ""}" data-dias="${d}">${d} días</button>`).join("")}
+        <div class="seg-toggle"><button data-pp="unidades" class="${grUI.prodPor === "unidades" ? "on" : ""}">Unidades</button><button data-pp="facturado" class="${grUI.prodPor === "facturado" ? "on" : ""}">$</button></div></div>
+      <div class="count" style="margin-bottom:8px">Últimos ${grUI.dias} días contra los ${grUI.dias} anteriores, en pesos de cada momento. Tocá un producto para ver su detalle.</div>
+      <div class="chart" data-r="prod"></div><div data-r="prod-datos"></div></div>`;
+    cont.querySelectorAll("[data-dias]").forEach(b => b.addEventListener("click", () => { grUI.dias = +b.dataset.dias; seccionProdCambio(cont); }));
+    cont.querySelectorAll("[data-pp]").forEach(b => b.addEventListener("click", () => { grUI.prodPor = b.dataset.pp; seccionProdCambio(cont); }));
+    let PC; try { PC = await api(`/web/productos-cambio?dias=${grUI.dias}`); } catch (e) { cont.querySelector('[data-r="prod"]').innerHTML = `<div class="count">No se pudo cargar.</div>`; return null; }
+    const prods = PC.filas.map(f => ({ id: f.producto_id, label: f.producto, ua: +f.u_act, ub: +f.u_ant, fa: +f.f_act, fb: +f.f_ant }));
+    prods.forEach(p => p.v = grUI.prodPor === "unidades" ? p.ua - p.ub : p.fa - p.fb);
+    const suben = prods.filter(p => p.v > 0).sort((a, b) => b.v - a.v).slice(0, 10);
+    const bajan = prods.filter(p => p.v < 0).sort((a, b) => a.v - b.v).slice(0, 10).reverse();
+    const filas = [...suben, ...bajan];
+    const fmtP = v => grUI.prodPor === "unidades" ? nf0.format(v) : money(v);
+    const dibujar = () => {
+      if (!filas.length) { cont.querySelector('[data-r="prod"]').innerHTML = `<div class="count">Sin datos en el período.</div>`; return; }
+      barrasDivergentes(cont.querySelector('[data-r="prod"]'), {
+        filas,
+        tip: f => `<b>${esc(f.label)}</b><div><span>Últimos ${grUI.dias} días</span><span>${nf0.format(f.ua)} u · ${money(f.fa)}</span></div><div><span>${grUI.dias} días anteriores</span><span>${nf0.format(f.ub)} u · ${money(f.fb)}</span></div><div class="tot"><span>Cambio</span><span>${f.v > 0 ? "+" : ""}${fmtP(f.v)}</span></div>`,
+        onClick: f => abrir(vistaProducto(f.id, f.label)),
+      });
+    };
+    dibujar();
+    cont.querySelector('[data-r="prod-datos"]').innerHTML = verDatos(
+      [{ key: "label", label: "Producto" }, { key: "ub", label: `Unid. ${grUI.dias} días ant.`, num: true, fmt: v => nf0.format(v) }, { key: "ua", label: `Unid. últimos ${grUI.dias}`, num: true, fmt: v => nf0.format(v) },
+       { key: "fb", label: "$ antes", num: true, fmt: money }, { key: "fa", label: "$ ahora", num: true, fmt: money }, { key: "v", label: "Cambio", num: true, fmt: fmtP }],
+      filas);
+    return dibujar;
+  }
+
+  // Barras horizontales simples (ranking), con click
+  function rankingBarras(cont, filas, fmtV, onClick) {
+    const max = Math.max(1, ...filas.map(f => f.v));
+    cont.innerHTML = filas.map((f, i) => `<div class="bar-row" data-i="${i}" style="cursor:${onClick ? "pointer" : "default"}"><div class="lbl" title="${esc(f.label)}">${esc(f.label)}</div>
+      <div><div class="bar" style="width:${f.v / max * 100}%"></div></div><div class="val">${fmtV(f.v)}</div></div>`).join("");
+    if (onClick) cont.querySelectorAll("[data-i]").forEach(r => r.addEventListener("click", () => onClick(filas[+r.dataset.i])));
+  }
 
   // Series oficiales (API pública de datos.gob.ar; se actualiza sola cuando el INDEC / la UTDT publican).
   // ipc = IPC nacional INDEC · ripte = salario formal promedio · shop = ventas en shoppings a precios
@@ -1660,14 +1943,17 @@
       cargando(el, "Armando los gráficos…");
       const hoy = hoyAR(), kmHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
       const kmMenos = (km, k) => { const [a, mm] = km.split("-").map(Number); const d = new Date(a, mm - 1 - k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
-      const desdeKm = grUI.rango === "todo" ? "2022-01" : kmMenos(kmHoy, +grUI.rango - 1);
-      let P, A, DH, PC, IX, ECO;
+      // Período: últimos 12/24 meses, todo, un año puntual (a2025) o desde/hasta a elección
+      let desdeKm, hastaKm = kmHoy;
+      if (grUI.rango === "todo") desdeKm = "2022-01";
+      else if (/^a\d{4}$/.test(grUI.rango)) { const a = grUI.rango.slice(1); desdeKm = `${a}-01`; hastaKm = `${a}-12` < kmHoy ? `${a}-12` : kmHoy; }
+      else if (grUI.rango === "custom" && grUI.desde && grUI.hasta) { desdeKm = grUI.desde <= grUI.hasta ? grUI.desde : grUI.hasta; hastaKm = grUI.desde <= grUI.hasta ? grUI.hasta : grUI.desde; if (hastaKm > kmHoy) hastaKm = kmHoy; }
+      else { if (grUI.rango === "custom") grUI.rango = "12"; desdeKm = kmMenos(kmHoy, +grUI.rango - 1); }
+      let P, A, IX, ECO;
       try {
-        [P, A, DH, PC, IX, ECO] = await Promise.all([
-          asegurarPnl(), api("/web/analisis"),
-          api(`/web/dia-hora?desde=${desdeKm}-01&hasta=${iso(hoy)}`),
-          api(`/web/productos-cambio?dias=${grUI.dias}`),
-          grUI.axi ? api("/forecast/indice-hechizo").catch(() => null) : null,
+        [P, A, IX, ECO] = await Promise.all([
+          asegurarPnl(), analisis(),
+          grUI.axi ? indiceHechizo() : null,
           leerEconomia(),
         ]);
       } catch (e) { return errorEn(el, e); }
@@ -1680,23 +1966,25 @@
       const notaPesos = conAxi ? `en pesos de ${MESES[hoy.getMonth()]}-${String(hoy.getFullYear()).slice(2)} (ajustado por inflación Hechizo)`
         : grUI.axi ? "en pesos de cada mes (no se pudo leer el índice de inflación)" : "en pesos de cada mes, sin ajustar por inflación";
 
-      const meses = A.mensual.filter(r => r.mes >= desdeKm && r.mes <= kmHoy);
+      const meses = A.mensual.filter(r => r.mes >= desdeKm && r.mes <= hastaKm);
       const cats = meses.map(r => ({ label: mesLabel(r.mes) + (r.mes === kmHoy ? " (en curso)" : ""), corto: MESES[+r.mes.slice(5) - 1] + " " + r.mes.slice(2, 4), km: r.mes }));
-      const rec = A.recompra || {};
-      const nombreRango = grUI.rango === "todo" ? "desde 2022" : `últimos ${grUI.rango} meses`;
+      const nombreRango = grUI.rango === "todo" ? "desde 2022" : /^a\d{4}$/.test(grUI.rango) ? `año ${grUI.rango.slice(1)}`
+        : grUI.rango === "custom" ? `${kmCorto(desdeKm)} a ${kmCorto(hastaKm)}` : `últimos ${grUI.rango} meses`;
 
       el.innerHTML = `
         <div class="page-title">Gráficos</div>
-        <div class="page-sub">Pasá el mouse para ver los valores; debajo de cada gráfico está la tabla con los datos.</div>
+        <div class="page-sub">Publicidad, economía y envíos. Los gráficos de resultados, ventas, productos y clientes están en cada solapa. Pasá el mouse para ver los valores; debajo de cada gráfico está la tabla con los datos.</div>
         <div class="toolbar">
-          ${[["12", "Últimos 12 meses"], ["24", "Últimos 24 meses"], ["todo", "Todo"]].map(([k, l]) => `<button class="chip${grUI.rango === k ? " active" : ""}" data-rg="${k}">${l}</button>`).join("")}
+          ${[["12", "Últimos 12 meses"], ["24", "Últimos 24 meses"], ...P.anios.map(a => ["a" + a, a]), ["todo", "Todo"]].map(([k, l]) => `<button class="chip${grUI.rango === k ? " active" : ""}" data-rg="${k}">${l}</button>`).join("")}
+          <button class="chip${grUI.rango === "custom" ? " active" : ""}" data-rg="custom">Elegir período</button>
+          <span data-r="custom" class="${grUI.rango === "custom" ? "" : "hidden"}" style="display:inline-flex;gap:6px;align-items:center">
+            <input type="month" data-r="d" value="${desdeKm}" min="2022-01" max="${kmHoy}"> a <input type="month" data-r="h" value="${hastaKm}" min="2022-01" max="${kmHoy}">
+            <button class="chip" data-r="ok">Ver</button></span>
           <span class="spacer"></span>
           <div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva los montos a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>
         </div>
         <div class="count" style="margin:-4px 0 12px">Montos ${esc(notaPesos)}. Los % y las cantidades no cambian.</div>
 
-        <div class="card"><div class="chart-head"><h3>¿Cuándo compran?</h3><span class="count">${esc(nombreRango)} · hora de Argentina</span></div>
-          <div class="chart" data-r="calor"></div><div data-r="calor-dias" class="chart-note"></div><div data-r="calor-datos"></div></div>
 
         <div class="grid2">
           <div class="card"><div class="chart-head"><h3>Inversión en publicidad</h3><span class="spacer"></span>${leyenda(SER_PUB)}</div>
@@ -1718,7 +2006,7 @@
           <div class="chart-note">Correlación no es causa: si las ventas suben por temporada y la publicidad se sube en esos mismos meses, también van juntas.</div>
           <div data-r="pv-datos"></div></div>
 
-        <div class="card"><div class="chart-head"><h3>¿Más publicidad = más ganancia?</h3><span class="count">por trimestre · ${grUI.rango === "todo" ? "desde 2023" : "desde 2024"}</span><span class="spacer"></span><span data-r="pg-ley"></span></div>
+        <div class="card"><div class="chart-head"><h3>¿Más publicidad = más ganancia?</h3><span class="count">por trimestre · ${esc(nombreRango)}</span><span class="spacer"></span><span data-r="pg-ley"></span></div>
           <div class="chart" data-r="pg"></div>
           <div class="chart-note">Barras = lo invertido en publicidad (escala de la izquierda). Líneas = ventas y ganancia (escala de la derecha). Línea de color = <b>ganancia</b> (resultado neto del P&L, ya descontada la publicidad y todos los costos). Si la publicidad sube y las ventas suben pero la ganancia no, ese peso extra no está dejando plata. El trimestre en curso va clarito.</div>
           <div data-r="pg-datos"></div></div>
@@ -1731,39 +2019,6 @@
           <div data-r="eco-datos"></div></div>
 
         <div class="grid2">
-          <div class="card"><div class="chart-head"><h3>Clientes nuevos y recurrentes</h3><span class="spacer"></span>${leyenda(SER_CLI)}</div>
-            <div class="chart" data-r="cli"></div><div data-r="cli-datos"></div></div>
-          <div class="card"><h3>Recompra (historial completo)</h3>
-            <div class="kpis" style="margin:0">
-              <div class="kpi"><div class="kpi-l">Clientes únicos</div><div class="kpi-v">${nf0.format(rec.clientes || 0)}</div></div>
-              <div class="kpi"><div class="kpi-l">Volvieron a comprar</div><div class="kpi-v">${pct(rec.clientes ? rec.volvieron / rec.clientes : null)}</div><div class="count">${nf0.format(rec.volvieron || 0)} clientes</div></div>
-              <div class="kpi"><div class="kpi-l">Compras por cliente</div><div class="kpi-v">${nf2.format(rec.compras_prom || 0)}</div></div>
-              <div class="kpi"><div class="kpi-l">Días hasta la 2ª compra</div><div class="kpi-v">${rec.dias_a_segunda != null ? nf0.format(rec.dias_a_segunda) : "–"}</div><div class="count">mediana</div></div>
-            </div>
-            <div class="chart-note">Un cliente = un email (o el nombre si no tiene email). "Nuevo" = su primera compra fue ese mes.</div></div>
-        </div>
-
-        <div class="grid2">
-          <div class="card"><div class="chart-head"><h3>Resultado neto, año contra año</h3><span class="spacer"></span><span data-r="ley-anios"></span></div>
-            <div class="chart" data-r="res-yoy"></div></div>
-          <div class="card"><div class="chart-head"><h3>Margen sobre ingresos, año contra año</h3></div>
-            <div class="chart" data-r="mar-yoy"></div>
-            <div class="chart-note">Es un porcentaje: no cambia con el AxI. No incluye el mes en curso.</div></div>
-        </div>
-
-        <div class="grid2">
-          <div class="card"><div class="chart-head"><h3>Ticket promedio</h3></div><div class="chart" data-r="ticket"></div></div>
-          <div class="card"><div class="chart-head"><h3>Unidades por orden</h3></div><div class="chart" data-r="upo"></div></div>
-        </div>
-        <div data-r="ticket-datos" style="margin:-8px 0 16px"></div>
-
-        <div class="card"><div class="chart-head"><h3>Productos que suben y bajan</h3><span class="spacer"></span>
-            ${[30, 90, 180].map(d => `<button class="chip${grUI.dias === d ? " active" : ""}" data-dias="${d}">${d} días</button>`).join("")}
-            <div class="seg-toggle"><button data-pp="unidades" class="${grUI.prodPor === "unidades" ? "on" : ""}">Unidades</button><button data-pp="facturado" class="${grUI.prodPor === "facturado" ? "on" : ""}">$</button></div></div>
-          <div class="count" style="margin-bottom:8px">Últimos ${grUI.dias} días contra los ${grUI.dias} anteriores. Tocá un producto para ver su detalle.</div>
-          <div class="chart" data-r="prod"></div><div data-r="prod-datos"></div></div>
-
-        <div class="grid2">
           <div class="card"><div class="chart-head"><h3>Envíos por empresa</h3><span class="spacer"></span>${leyenda(SER_ENV)}</div>
             <div class="chart" data-r="env"></div><div data-r="env-datos"></div></div>
           <div class="card"><div class="chart-head"><h3>Órdenes con envío gratis</h3></div>
@@ -1772,26 +2027,8 @@
         </div>`;
 
       // ── datos derivados
-      const celdas = DIAS.map(() => Array.from({ length: 24 }, () => ({ ordenes: 0, total: 0 })));
-      DH.filas.forEach(f => { const c = celdas[f.dow - 1][f.hora]; c.ordenes += f.ordenes; c.total += f.total; });
-      const porDia = celdas.map(r => r.reduce((a, c) => a + c.ordenes, 0)), totDH = porDia.reduce((a, b) => a + b, 0);
-      const porHora = Array.from({ length: 24 }, (_, h) => celdas.reduce((a, r) => a + r[h].ordenes, 0));
-      const topDia = porDia.indexOf(Math.max(...porDia)), topHora = porHora.indexOf(Math.max(...porHora));
-
       const pubMes = cats.map(c => ({ meta: -P.val("pub_meta", c.km) * fx(c.km), gads: -P.val("pub_gads", c.km) * fx(c.km), ag: -P.val("pub_agencia", c.km) * fx(c.km) }));
       const ingMes = cats.map(c => agregados(P, [c.km]).ingresos * fx(c.km));
-
-      const anios = P.anios;
-      const colorAnio = a => `var(--s${(anios.indexOf(a) % 5) + 1})`;
-      const serAnios = anios.map(a => ({ key: a, label: a, color: colorAnio(a) }));
-      const yoy = (a, mi, campo) => { const km = `${a}-${String(mi + 1).padStart(2, "0")}`; if (km >= kmHoy || !P.meses.includes(km)) return null; const g = agregados(P, [km]); return campo === "res" ? g.resultado * fx(km) : g.margen; };
-
-      let prods = PC.filas.map(f => ({ id: f.producto_id, label: f.producto, ua: +f.u_act, ub: +f.u_ant, fa: +f.f_act, fb: +f.f_ant }));
-      prods.forEach(p => p.v = grUI.prodPor === "unidades" ? p.ua - p.ub : p.fa - p.fb);
-      const suben = prods.filter(p => p.v > 0).sort((a, b) => b.v - a.v).slice(0, 10);
-      const bajan = prods.filter(p => p.v < 0).sort((a, b) => a.v - b.v).slice(0, 10).reverse();
-      const prodFilas = [...suben, ...bajan];
-      const fmtProd = v => grUI.prodPor === "unidades" ? nf0.format(v) : money(v);
 
       // ── Publicidad y ventas: se redibuja sola al cambiar con/sin agencia (sin volver a pedir datos)
       const dibujarPV = () => {
@@ -1838,9 +2075,10 @@
 
       // ── ¿Más publicidad = más ganancia? (por trimestre, con AxI si está prendido)
       const dibujarPG = () => {
-        const desdeQ = grUI.rango === "todo" ? "2023-01" : "2024-01";
+        // desde el inicio del trimestre del primer mes elegido
+        const desdeQ = `${desdeKm.slice(0, 4)}-${String(Math.floor((+desdeKm.slice(5) - 1) / 3) * 3 + 1).padStart(2, "0")}`;
         const trims = [];
-        P.meses.filter(km => km >= desdeQ && km <= kmHoy).forEach(km => {
+        P.meses.filter(km => km >= desdeQ && km <= hastaKm).forEach(km => {
           const q = `${km.slice(0, 4)}-T${Math.floor((+km.slice(5) - 1) / 3) + 1}`;
           let t = trims[trims.length - 1];
           if (!t || t.q !== q) { t = { q, meses: [], pub: 0, ven: 0, gan: 0 }; trims.push(t); }
@@ -1851,7 +2089,7 @@
           t.gan += g.resultado * f;
         });
         const enCurso = t => t.meses.includes(kmHoy) || t.meses.length < 3;
-        const catsQ = trims.map(t => ({ label: `${t.q.slice(6)}º trimestre ${t.q.slice(0, 4)}${enCurso(t) ? " (en curso)" : ""}`, corto: `${t.q.slice(5)} ${t.q.slice(2, 4)}` }));
+        const catsQ = trims.map(t => ({ label: `${t.q.slice(6)}º trimestre ${t.q.slice(0, 4)}${t.meses.includes(kmHoy) ? " (en curso)" : t.meses.length < 3 ? " (incompleto)" : ""}`, corto: `${t.q.slice(5)} ${t.q.slice(2, 4)}` }));
         const serPub = [{ key: "pub", label: "Publicidad", color: "var(--accent2)" }];
         const lineas = [
           { key: "ven", label: "Ventas", color: "var(--text)", valor: i => trims[i].ven },
@@ -1891,11 +2129,11 @@
         };
         const yoy = (k, km) => { const a = nivel[k](km), b = nivel[k](kmAnt(km)); return a && b ? a / b - 1 : null; };
         const mm3 = (k, km) => { const v = [0, 1, 2].map(j => yoy(k, kmMenos1(km, j))); return v.every(x => x != null) ? (v[0] + v[1] + v[2]) / 3 : null; };
-        // Siempre desde ene-2025 (no sigue el rango de arriba: con 12 meses quedarían muy pocos puntos).
-        // Antes, Hechizo crecía por su propio arranque (+50% a +190% por año) sin importar la economía.
-        const desdeE = "2025-01";
+        // Ojo: en 2023-2024 Hechizo crecía por su propio arranque (+50% a +190% por año) sin importar la economía.
+        // Sigue el período elegido; con "últimos 12 meses" arranca en ene-2025 para tener puntos suficientes.
+        const desdeE = grUI.rango === "12" && desdeKm > "2025-01" ? "2025-01" : desdeKm;
         const kms = [];
-        for (let km = desdeE; km < kmHoy; km = kmMenos(km, -1)) kms.push(km);
+        for (let km = desdeE; km < kmHoy && km <= hastaKm; km = kmMenos(km, -1)) kms.push(km);
         const SER_ECO = [
           { key: "h", label: "Hechizo", color: "var(--text)", ancho: 3 },
           { key: "ripte", label: "Salario real", color: "var(--s1)" },
@@ -1929,7 +2167,6 @@
       };
 
       const dibujar = () => {
-        mapaCalor(el.querySelector('[data-r="calor"]'), { dias: DIAS, diasL: DIAS_L, celdas });
         dibujarPV();
         dibujarPG();
         dibujarEco();
@@ -1942,33 +2179,6 @@
           valor: ci => { const p = pubMes[ci].meta + pubMes[ci].gads + pubMes[ci].ag; return p > 0 ? ingMes[ci] / p : null; },
           fmtY: v => nf2.format(v) + "x", fmtV: (v, ci) => `${nf2.format(v)}x · ${money(ingMes[ci])} / ${money(pubMes[ci].meta + pubMes[ci].gads + pubMes[ci].ag)}`,
         });
-        graficoApilado(el.querySelector('[data-r="cli"]'), {
-          cats, series: SER_CLI, valor: (ci, k) => k === "nuevos" ? +meses[ci].clientes_nuevos : meses[ci].clientes - meses[ci].clientes_nuevos,
-          fmtY: v => nf0.format(v), fmtV: v => nf0.format(v) + " clientes",
-          onClick: ci => abrir(vistaVentas({ desde: `${cats[ci].km}-01`, hasta: finDeMes(cats[ci].km) }, `Ventas · ${cats[ci].label}`)),
-        });
-        graficoLineas(el.querySelector('[data-r="res-yoy"]'), {
-          cats: MESES.map((m, i) => ({ label: MESES_L[i], corto: m })), series: serAnios,
-          valor: (mi, a) => yoy(a, mi, "res"), fmtY: moneyK, fmtV: money,
-        });
-        graficoLineas(el.querySelector('[data-r="mar-yoy"]'), {
-          cats: MESES.map((m, i) => ({ label: MESES_L[i], corto: m })), series: serAnios,
-          valor: (mi, a) => yoy(a, mi, "mar"), fmtY: v => nf2.format(Math.round(v * 1000) / 10) + "%", fmtV: v => pct(v),
-        });
-        graficoLineas(el.querySelector('[data-r="ticket"]'), {
-          cats, series: [{ key: "t", label: "Ticket", color: "var(--s1)" }],
-          valor: ci => meses[ci].ordenes ? meses[ci].total * fx(cats[ci].km) / meses[ci].ordenes : null, fmtY: moneyK, fmtV: (v, ci) => `${money(v)} · ${nf0.format(meses[ci].ordenes)} órdenes`,
-        });
-        graficoLineas(el.querySelector('[data-r="upo"]'), {
-          cats, series: [{ key: "u", label: "Unidades", color: "var(--s3)" }],
-          valor: ci => meses[ci].ordenes ? meses[ci].unidades / meses[ci].ordenes : null, fmtY: v => nf2.format(v), fmtV: (v, ci) => `${nf2.format(v)} unidades por orden · ${nf0.format(meses[ci].unidades)} en total`,
-        });
-        if (prodFilas.length) barrasDivergentes(el.querySelector('[data-r="prod"]'), {
-          filas: prodFilas,
-          tip: f => `<b>${esc(f.label)}</b><div><span>Últimos ${grUI.dias} días</span><span>${nf0.format(f.ua)} u · ${money(f.fa)}</span></div><div><span>${grUI.dias} días anteriores</span><span>${nf0.format(f.ub)} u · ${money(f.fb)}</span></div><div class="tot"><span>Cambio</span><span>${f.v > 0 ? "+" : ""}${fmtProd(f.v)}</span></div>`,
-          onClick: f => abrir(vistaProducto(f.id, f.label)),
-        });
-        else el.querySelector('[data-r="prod"]').innerHTML = `<div class="count">Sin datos en el período.</div>`;
         graficoApilado(el.querySelector('[data-r="env"]'), {
           cats, series: SER_ENV, valor: (ci, k) => +meses[ci][k], fmtY: v => nf0.format(v), fmtV: v => nf0.format(v) + " envíos",
         });
@@ -1982,43 +2192,30 @@
       alRedimensionar = dibujar;
 
       // ── textos y tablas "Ver datos"
-      el.querySelector('[data-r="ley-anios"]').innerHTML = leyenda(serAnios);
-      el.querySelector('[data-r="calor-dias"]').innerHTML = totDH
-        ? `Día con más compras: <b>${DIAS_L[topDia]}</b> (${pct(porDia[topDia] / totDH)}). Franja horaria pico: <b>${topHora} a ${topHora + 1} h</b>. ${nf0.format(totDH)} órdenes en total.`
-        : "Sin datos de hora para este período.";
-      el.querySelector('[data-r="calor-datos"]').innerHTML = verDatos(
-        [{ key: "d", label: "Día" }, ...Array.from({ length: 24 }, (_, h) => ({ key: h, label: h + "h", num: true })), { key: "t", label: "Total", num: true }],
-        DIAS_L.map((d, di) => ({ d, ...Object.fromEntries(celdas[di].map((c, h) => [h, c.ordenes])), t: porDia[di] })));
       el.querySelector('[data-r="pub-datos"]').innerHTML = verDatos(
         [{ key: "m", label: "Mes" }, { key: "meta", label: "Meta", num: true, fmt: money }, { key: "gads", label: "Google", num: true, fmt: money },
          { key: "ag", label: "Agencia", num: true, fmt: money }, { key: "ing", label: "Ingresos", num: true, fmt: money }, { key: "r", label: "Ingresos / publicidad", num: true, fmt: v => v == null ? "–" : nf2.format(v) + "x" }],
         cats.map((c, ci) => { const p = pubMes[ci].meta + pubMes[ci].gads + pubMes[ci].ag; return { m: c.label, ...pubMes[ci], ing: ingMes[ci], r: p > 0 ? ingMes[ci] / p : null }; }).reverse());
-      el.querySelector('[data-r="cli-datos"]').innerHTML = verDatos(
-        [{ key: "m", label: "Mes" }, { key: "c", label: "Clientes", num: true, fmt: v => nf0.format(v) }, { key: "n", label: "Nuevos", num: true, fmt: v => nf0.format(v) },
-         { key: "p", label: "% nuevos", num: true, fmt: v => pct(v) }, { key: "tn", label: "Facturado por nuevos", num: true, fmt: money }],
-        meses.map((r, ci) => ({ m: cats[ci].label, c: r.clientes, n: r.clientes_nuevos, p: r.clientes ? r.clientes_nuevos / r.clientes : 0, tn: r.total_nuevos * fx(r.mes) })).reverse());
-      el.querySelector('[data-r="ticket-datos"]').innerHTML = verDatos(
-        [{ key: "m", label: "Mes" }, { key: "o", label: "Órdenes", num: true, fmt: v => nf0.format(v) }, { key: "t", label: "Ticket promedio", num: true, fmt: money },
-         { key: "u", label: "Unidades", num: true, fmt: v => nf0.format(v) }, { key: "upo", label: "Unidades por orden", num: true, fmt: v => nf2.format(v) }],
-        meses.map((r, ci) => ({ m: cats[ci].label, o: r.ordenes, t: r.ordenes ? r.total * fx(r.mes) / r.ordenes : 0, u: r.unidades, upo: r.ordenes ? r.unidades / r.ordenes : 0 })).reverse());
-      el.querySelector('[data-r="prod-datos"]').innerHTML = verDatos(
-        [{ key: "label", label: "Producto" }, { key: "ub", label: `Unid. ${grUI.dias} días ant.`, num: true, fmt: v => nf0.format(v) }, { key: "ua", label: `Unid. últimos ${grUI.dias}`, num: true, fmt: v => nf0.format(v) },
-         { key: "fb", label: "$ antes", num: true, fmt: money }, { key: "fa", label: "$ ahora", num: true, fmt: money }, { key: "v", label: "Cambio", num: true, fmt: fmtProd }],
-        prodFilas);
       el.querySelector('[data-r="env-datos"]').innerHTML = verDatos(
         [{ key: "m", label: "Mes" }, ...SER_ENV.map(s => ({ key: s.key, label: s.label, num: true, fmt: v => nf0.format(v) })),
          { key: "g", label: "Envío gratis", num: true, fmt: v => nf0.format(v) }, { key: "ec", label: "Envío cobrado", num: true, fmt: money }],
         meses.map((r, ci) => ({ m: cats[ci].label, ...r, g: r.envio_gratis, ec: r.envio_cobrado * fx(r.mes) })).reverse());
 
-      el.querySelectorAll("[data-rg]").forEach(b => b.addEventListener("click", () => { grUI.rango = b.dataset.rg; render(); }));
-      el.querySelectorAll("[data-dias]").forEach(b => b.addEventListener("click", () => { grUI.dias = +b.dataset.dias; render(); }));
+      el.querySelectorAll("[data-rg]").forEach(b => b.addEventListener("click", () => {
+        if (b.dataset.rg === "custom") { el.querySelector('[data-r="custom"]').classList.remove("hidden"); return; }
+        grUI.rango = b.dataset.rg; render();
+      }));
+      el.querySelector('[data-r="ok"]').addEventListener("click", () => {
+        const d = el.querySelector('[data-r="d"]').value, h = el.querySelector('[data-r="h"]').value;
+        if (!d || !h) return;
+        grUI.rango = "custom"; grUI.desde = d; grUI.hasta = h; render();
+      });
       el.querySelectorAll("[data-pvag]").forEach(b => b.addEventListener("click", () => {
         grUI.agencia = b.dataset.pvag === "1";
         try { localStorage.setItem("hechizo_web_pv_agencia", grUI.agencia ? "1" : "0"); } catch (e) {}
         el.querySelectorAll("[data-pvag]").forEach(x => x.classList.toggle("on", x === b));
         dibujarPV();
       }));
-      el.querySelectorAll("[data-pp]").forEach(b => b.addEventListener("click", () => { grUI.prodPor = b.dataset.pp; render(); }));
       el.querySelectorAll("[data-axi]").forEach(b => b.addEventListener("click", () => {
         grUI.axi = b.dataset.axi === "1";
         try { localStorage.setItem("hechizo_web_axi", grUI.axi ? "1" : "0"); } catch (e) {}
