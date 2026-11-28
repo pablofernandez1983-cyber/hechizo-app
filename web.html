@@ -960,27 +960,44 @@
     svg.addEventListener("mouseleave", ocultarTip);
   }
 
-  // Barras apiladas + una o más líneas, en el MISMO eje (todo en pesos).
+  // Barras apiladas + una o más líneas (todo en pesos): un eje, o dobleEje (barras izq. / líneas der.).
   // o: { cats, series:[{key,label,color}], valor(i,key), lineas:[{key,label,color,valor(i)}], enCurso(i), fmtY, fmtV, extraTip(i, tot) }
   // Compatible con la forma vieja: linea:{label,color} + valorLinea(i).
   function graficoBarrasLinea(el, o) {
     const lineas = o.lineas || [{ ...o.linea, valor: o.valorLinea }];
-    const W = Math.max(320, el.clientWidth), H = 300, m = { l: 62, r: 120, t: 14, b: 26 };
+    // dobleEje: barras con su escala a la izquierda y líneas con la suya a la derecha (si no, todo en un eje)
+    const doble = !!o.dobleEje;
+    const W = Math.max(320, el.clientWidth), H = 300, m = { l: 62, r: doble ? 66 : 120, t: doble ? 26 : 14, b: 26 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b, n = o.cats.length;
     const tot = o.cats.map((_, i) => o.series.reduce((a, s) => a + Math.max(0, o.valor(i, s.key) || 0), 0));
     const vals = lineas.map(L => o.cats.map((_, i) => L.valor(i)));
     const todos = vals.flat().filter(v => v != null && isFinite(v));
-    const max = niceMax(Math.max(...tot, ...todos, 1));
-    const min = Math.min(0, ...todos) < 0 ? -niceMax(-Math.min(...todos)) : 0;   // por si la ganancia da negativa
-    const Y = v => m.t + ih - ((v - min) / (max - min)) * ih;
+    const minT = Math.min(0, ...todos);
+    let lMax, lMin, bMax, bMin;
+    if (doble) {
+      lMax = niceMax(Math.max(...todos, 1)); lMin = minT < 0 ? -niceMax(-minT) : 0;
+      bMax = niceMax(Math.max(...tot, 1)); bMin = lMin < 0 ? -bMax * (-lMin / lMax) : 0;   // el 0 de las dos escalas a la misma altura
+    } else {
+      lMax = bMax = niceMax(Math.max(...tot, ...todos, 1));
+      lMin = bMin = minT < 0 ? -niceMax(-minT) : 0;   // por si la ganancia da negativa
+    }
+    const YL = v => m.t + ih - ((v - lMin) / (lMax - lMin)) * ih;
+    const YB = v => m.t + ih - ((v - bMin) / (bMax - bMin)) * ih;
+    const Y = YL;
     const band = iw / n, bw = Math.min(40, band * 0.62), cx = i => m.l + band * (i + 0.5);
     let g = "";
-    const pasoY = (max - min) / 4;
     for (let i = 0; i <= 4; i++) {
-      const v = min + pasoY * i, y = Y(v);
-      g += `<line class="${Math.abs(v) < pasoY / 1e6 ? "ax" : "gl"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(v)}</text>`;
+      const y = m.t + ih - (i / 4) * ih;
+      const vb = bMin + (bMax - bMin) * i / 4, vl = lMin + (lMax - lMin) * i / 4;
+      g += `<line class="${Math.abs(vl) < (lMax - lMin) / 1e6 ? "ax" : "gl"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(vb)}</text>`;
+      if (doble) g += `<text x="${m.l + iw + 8}" y="${y + 4}" text-anchor="start">${o.fmtY(vl)}</text>`;
     }
-    if (min < 0) g += `<line class="ax" x1="${m.l}" x2="${m.l + iw}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+    if (lMin < 0) g += `<line class="ax" x1="${m.l}" x2="${m.l + iw}" y1="${YL(0)}" y2="${YL(0)}"/>`;
+    if (doble) {
+      const nb = o.series.length > 1 ? "Publicidad" : (o.series[0].label || "Barras");
+      g += `<text x="${m.l - 8}" y="${m.t - 12}" text-anchor="end" class="dl">${esc(nb)} ▮</text>`;
+      g += `<text x="${W - 4}" y="${m.t - 12}" text-anchor="end" class="dl">${esc(lineas.map(L => L.label).join(" / "))} —</text>`;
+    }
     const paso = Math.ceil(n / Math.max(1, Math.floor(iw / 46)));
     let bands = "", segs = "";
     o.cats.forEach((c, i) => {
@@ -990,7 +1007,7 @@
       const vis = o.series.map(s => ({ s, v: Math.max(0, o.valor(i, s.key) || 0) })).filter(x => x.v > 0);
       let acc = 0;
       vis.forEach((x, j) => {
-        const yTop = Y(acc + x.v), yBot = Y(acc) - (j > 0 ? 2 : 0);  // 2px entre segmentos
+        const yTop = YB(acc + x.v), yBot = YB(acc) - (j > 0 ? 2 : 0);  // 2px entre segmentos
         acc += x.v;
         const h = yBot - yTop; if (h <= 0.5) return;
         const r = j === vis.length - 1 ? Math.min(4, h, bw / 2) : 0;
@@ -1011,7 +1028,7 @@
       });
       trazos += `<path d="${d}" fill="none" stroke="${L.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`
         + (dCurso ? `<path d="${dCurso}" fill="none" stroke="${L.color}" stroke-width="2" stroke-dasharray="4,4" opacity=".6"/>` : "") + pts;
-      if (ult) etiquetas.push({ L, x: cx(ult.i) + 10, y: Y(ult.v), v: ult.v });
+      if (ult && !doble) etiquetas.push({ L, x: cx(ult.i) + 10, y: Y(ult.v), v: ult.v });
     });
     etiquetas.sort((a, b) => a.y - b.y);
     for (let i = 1; i < etiquetas.length; i++) if (etiquetas[i].y - etiquetas[i - 1].y < 14) etiquetas[i].y = etiquetas[i - 1].y + 14;
@@ -1563,7 +1580,7 @@
           <div class="kpis" data-r="pv-kpis" style="margin:4px 0 12px"></div>
           <div class="chart-head"><h3 style="font-size:13px">Publicidad (barras) y ventas (línea) por mes</h3><span class="spacer"></span><span data-r="pv-ley"></span></div>
           <div class="chart" data-r="pv-ev"></div>
-          <div class="chart-note">Las dos en pesos y en el mismo eje: la distancia entre la barra y la línea es lo que se vende por encima de lo invertido.</div>
+          <div class="chart-note">Dos escalas: la de la izquierda es la publicidad (barras) y la de la derecha las ventas (línea). Sirve para ver si suben y bajan juntas; para comparar montos, mirá los valores al pasar el mouse.</div>
           <div class="chart-head" style="margin-top:18px"><h3 style="font-size:13px">Cada punto es un mes</h3></div>
           <div class="chart" data-r="pv-disp"></div>
           <div class="chart-note">Más a la derecha = más publicidad; más arriba = más ventas. Los meses más recientes, más fuertes.</div>
@@ -1572,7 +1589,7 @@
 
         <div class="card"><div class="chart-head"><h3>¿Más publicidad = más ganancia?</h3><span class="count">por trimestre · ${grUI.rango === "todo" ? "desde 2023" : "desde 2024"}</span><span class="spacer"></span><span data-r="pg-ley"></span></div>
           <div class="chart" data-r="pg"></div>
-          <div class="chart-note">Barras = lo invertido en publicidad. Línea fuerte = ventas. Línea de color = <b>ganancia</b> (resultado neto del P&L, ya descontada la publicidad y todos los costos). Si la publicidad sube y las ventas suben pero la ganancia no, ese peso extra no está dejando plata. El trimestre en curso va clarito.</div>
+          <div class="chart-note">Barras = lo invertido en publicidad (escala de la izquierda). Líneas = ventas y ganancia (escala de la derecha). Línea de color = <b>ganancia</b> (resultado neto del P&L, ya descontada la publicidad y todos los costos). Si la publicidad sube y las ventas suben pero la ganancia no, ese peso extra no está dejando plata. El trimestre en curso va clarito.</div>
           <div data-r="pg-datos"></div></div>
 
         <div class="card"><div class="chart-head"><h3>Hechizo y la economía</h3><span class="count" data-r="eco-sub"></span></div>
@@ -1675,7 +1692,7 @@
         graficoBarrasLinea(elEv, {
           cats: ciEv.map(ci => cats[ci]), series: serBarras, linea: lineaV,
           valor: (i, k) => pubMes[ciEv[i]][k], valorLinea: i => ingMes[ciEv[i]],
-          enCurso: i => cats[ciEv[i]].km === kmHoy, fmtY: moneyK, fmtV: money,
+          enCurso: i => cats[ciEv[i]].km === kmHoy, fmtY: moneyK, fmtV: money, dobleEje: true,
         });
         graficoDispersion(elDisp, {
           puntos: pts, reg, fmtX: moneyK, fmtY: moneyK, color: "var(--s1)",
@@ -1712,7 +1729,7 @@
         el.querySelector('[data-r="pg-ley"]').innerHTML = leyenda([...serPub, ...lineas]);
         graficoBarrasLinea(el.querySelector('[data-r="pg"]'), {
           cats: catsQ, series: serPub, valor: i => trims[i].pub, lineas,
-          enCurso: i => enCurso(trims[i]), fmtY: moneyK, fmtV: money,
+          enCurso: i => enCurso(trims[i]), fmtY: moneyK, fmtV: money, dobleEje: true,
           extraTip: i => {
             const t = trims[i]; if (!t.pub) return "";
             return `<div class="tot"><span>Ventas por $1 de publicidad</span><span>${nf2.format(Math.round(t.ven / t.pub * 10) / 10)}x</span></div>`
