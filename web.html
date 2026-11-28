@@ -1342,7 +1342,7 @@
 
       // Factor para llevar los pesos de un mes a pesos del mes actual (1 si AxI apagado o sin índice)
       const idx = IX && IX.meses ? IX.meses : null;
-      const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).sort().pop()]) : null;
+      const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).filter(k => k <= kmHoy).sort().pop()]) : null;
       const conAxi = !!(grUI.axi && idx && idxHoy);
       const fx = km => conAxi && idx[km] ? idxHoy / idx[km] : 1;
       const notaPesos = conAxi ? `en pesos de ${MESES[hoy.getMonth()]}-${String(hoy.getFullYear()).slice(2)} (ajustado por inflación Hechizo)`
