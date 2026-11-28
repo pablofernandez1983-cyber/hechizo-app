@@ -960,21 +960,27 @@
     svg.addEventListener("mouseleave", ocultarTip);
   }
 
-  // Barras apiladas + una línea, en el MISMO eje (los dos en pesos).
-  // o: { cats, series:[{key,label,color}], linea:{label,color}, valor(i,key), valorLinea(i), enCurso(i), fmtY, fmtV }
+  // Barras apiladas + una o más líneas, en el MISMO eje (todo en pesos).
+  // o: { cats, series:[{key,label,color}], valor(i,key), lineas:[{key,label,color,valor(i)}], enCurso(i), fmtY, fmtV, extraTip(i, tot) }
+  // Compatible con la forma vieja: linea:{label,color} + valorLinea(i).
   function graficoBarrasLinea(el, o) {
-    const W = Math.max(320, el.clientWidth), H = 300, m = { l: 62, r: 96, t: 14, b: 26 };
+    const lineas = o.lineas || [{ ...o.linea, valor: o.valorLinea }];
+    const W = Math.max(320, el.clientWidth), H = 300, m = { l: 62, r: 120, t: 14, b: 26 };
     const iw = W - m.l - m.r, ih = H - m.t - m.b, n = o.cats.length;
     const tot = o.cats.map((_, i) => o.series.reduce((a, s) => a + Math.max(0, o.valor(i, s.key) || 0), 0));
-    const lin = o.cats.map((_, i) => o.valorLinea(i));
-    const max = niceMax(Math.max(...tot, ...lin.filter(v => v != null), 1));
-    const Y = v => m.t + ih - (v / max) * ih;
+    const vals = lineas.map(L => o.cats.map((_, i) => L.valor(i)));
+    const todos = vals.flat().filter(v => v != null && isFinite(v));
+    const max = niceMax(Math.max(...tot, ...todos, 1));
+    const min = Math.min(0, ...todos) < 0 ? -niceMax(-Math.min(...todos)) : 0;   // por si la ganancia da negativa
+    const Y = v => m.t + ih - ((v - min) / (max - min)) * ih;
     const band = iw / n, bw = Math.min(40, band * 0.62), cx = i => m.l + band * (i + 0.5);
     let g = "";
+    const pasoY = (max - min) / 4;
     for (let i = 0; i <= 4; i++) {
-      const v = (max / 4) * i, y = Y(v);
-      g += `<line class="${i ? "gl" : "ax"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(v)}</text>`;
+      const v = min + pasoY * i, y = Y(v);
+      g += `<line class="${Math.abs(v) < pasoY / 1e6 ? "ax" : "gl"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(v)}</text>`;
     }
+    if (min < 0) g += `<line class="ax" x1="${m.l}" x2="${m.l + iw}" y1="${Y(0)}" y2="${Y(0)}"/>`;
     const paso = Math.ceil(n / Math.max(1, Math.floor(iw / 46)));
     let bands = "", segs = "";
     o.cats.forEach((c, i) => {
@@ -991,20 +997,26 @@
         segs += `<path class="seg" data-ci="${i}" d="M${x0},${yBot}V${yTop + r}Q${x0},${yTop} ${x0 + r},${yTop}H${x0 + bw - r}Q${x0 + bw},${yTop} ${x0 + bw},${yTop + r}V${yBot}Z" fill="${x.s.color}" opacity="${op}"/>`;
       });
     });
-    // Línea de ventas (punteada en el tramo hacia el mes en curso) con puntos y etiqueta al final
-    let d = "", dCurso = "", pts = "", ult = null;
-    lin.forEach((v, i) => {
-      if (v == null) return;
-      const curso = o.enCurso && o.enCurso(i);
-      if (curso && ult) dCurso = `M${cx(ult.i)},${Y(ult.v)}L${cx(i)},${Y(v)}`;
-      else d += `${d ? "L" : "M"}${cx(i)},${Y(v)}`;
-      if (n <= 30) pts += `<circle cx="${cx(i)}" cy="${Y(v)}" r="3.5" fill="${o.linea.color}" stroke="var(--card)" stroke-width="2"${curso ? ' opacity=".5"' : ""}/>`;
-      ult = { i, v };
+    // Líneas (punteadas en el tramo hacia el período en curso), con puntos y etiqueta al final
+    let trazos = "", etiquetas = [];
+    lineas.forEach((L, li) => {
+      let d = "", dCurso = "", pts = "", ult = null;
+      vals[li].forEach((v, i) => {
+        if (v == null || !isFinite(v)) return;
+        const curso = o.enCurso && o.enCurso(i);
+        if (curso && ult) dCurso = `M${cx(ult.i)},${Y(ult.v)}L${cx(i)},${Y(v)}`;
+        else d += `${d ? "L" : "M"}${cx(i)},${Y(v)}`;
+        if (n <= 30) pts += `<circle cx="${cx(i)}" cy="${Y(v)}" r="3.5" fill="${L.color}" stroke="var(--card)" stroke-width="2"${curso ? ' opacity=".5"' : ""}/>`;
+        ult = { i, v };
+      });
+      trazos += `<path d="${d}" fill="none" stroke="${L.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`
+        + (dCurso ? `<path d="${dCurso}" fill="none" stroke="${L.color}" stroke-width="2" stroke-dasharray="4,4" opacity=".6"/>` : "") + pts;
+      if (ult) etiquetas.push({ L, x: cx(ult.i) + 10, y: Y(ult.v), v: ult.v });
     });
-    const linea = `<path d="${d}" fill="none" stroke="${o.linea.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`
-      + (dCurso ? `<path d="${dCurso}" fill="none" stroke="${o.linea.color}" stroke-width="2" stroke-dasharray="4,4" opacity=".6"/>` : "");
-    const lbl = ult ? `<text class="dl" x="${cx(ult.i) + 10}" y="${Y(ult.v) + 4}">${esc(o.linea.label)} ${o.fmtY(ult.v)}</text>` : "";
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${bands}${segs}${linea}${pts}${lbl}</svg>`;
+    etiquetas.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < etiquetas.length; i++) if (etiquetas[i].y - etiquetas[i - 1].y < 14) etiquetas[i].y = etiquetas[i - 1].y + 14;
+    const lbl = etiquetas.map(e => `<text class="dl" x="${e.x}" y="${e.y + 4}">${esc(e.L.label)} ${o.fmtY(e.v)}</text>`).join("");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${bands}${segs}${trazos}${lbl}</svg>`;
     const svg = el.querySelector("svg");
     let on = null;
     svg.addEventListener("mousemove", ev => {
@@ -1012,14 +1024,64 @@
       const i = +t.dataset.ci;
       if (on !== i) { svg.querySelectorAll(".band.on").forEach(b => b.classList.remove("on")); svg.querySelector(`.band[data-ci="${i}"]`).classList.add("on"); on = i; }
       const filas = o.series.map(s => ({ s, v: o.valor(i, s.key) || 0 })).filter(x => x.v);
-      const v = lin[i];
+      const v0 = vals[0][i];
       mostrarTip(`<b>${esc(o.cats[i].label)}</b>`
-        + `<div style="font-weight:600"><span><i style="background:${o.linea.color}"></i>${esc(o.linea.label)}</span><span>${v != null ? o.fmtV(v) : "–"}</span></div>`
+        + lineas.map((L, li) => `<div style="font-weight:600"><span><i style="background:${L.color}"></i>${esc(L.label)}</span><span>${vals[li][i] != null ? o.fmtV(vals[li][i]) : "–"}</span></div>`).join("")
         + filas.slice().reverse().map(x => `<div><span><i style="background:${x.s.color}"></i>${esc(x.s.label || x.s.key)}</span><span>${o.fmtV(x.v)}</span></div>`).join("")
-        + `<div class="tot"><span>Publicidad total</span><span>${o.fmtV(tot[i])}</span></div>`
-        + (tot[i] && v ? `<div><span>Ventas por $1</span><span>${nf2.format(Math.round(v / tot[i] * 10) / 10)}x</span></div>` : ""), ev);
+        + (o.series.length > 1 ? `<div class="tot"><span>Publicidad total</span><span>${o.fmtV(tot[i])}</span></div>` : "")
+        + (o.extraTip ? o.extraTip(i, tot[i]) : (tot[i] && v0 ? `<div><span>Ventas por $1</span><span>${nf2.format(Math.round(v0 / tot[i] * 10) / 10)}x</span></div>` : "")), ev);
     });
     svg.addEventListener("mouseleave", () => { ocultarTip(); svg.querySelectorAll(".band.on").forEach(b => b.classList.remove("on")); on = null; });
+  }
+
+  // Líneas de % que pueden ser negativas (con el 0 marcado). o: { cats, series:[{key,label,color,ancho}], valor(ci,key), fmtV(v,ci,key) }
+  function graficoLineasPct(el, o) {
+    const W = Math.max(320, el.clientWidth), H = 280, m = { l: 52, r: 150, t: 12, b: 26 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b, n = o.cats.length;
+    const vals = o.series.flatMap(s => o.cats.map((_, ci) => o.valor(ci, s.key))).filter(v => v != null && isFinite(v));
+    const ext = Math.max(...vals.map(Math.abs), 0.05);
+    const tope = niceMax(ext * 100) / 100;
+    const max = Math.max(...vals) > 0 ? tope : 0.05, min = Math.min(...vals) < 0 ? -tope : 0;
+    const X = ci => m.l + (n === 1 ? iw / 2 : (ci / (n - 1)) * iw), Y = v => m.t + ih - ((v - min) / (max - min)) * ih;
+    const f = v => (v > 0 ? "+" : "") + Math.round(v * 100) + "%";
+    let g = "";
+    const pasos = 4;
+    for (let i = 0; i <= pasos; i++) {
+      const v = min + (max - min) * i / pasos, y = Y(v);
+      g += `<line class="${Math.abs(v) < 1e-9 ? "ax" : "gl"}" x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${f(v)}</text>`;
+    }
+    if (min < 0 && max > 0) g += `<line class="ax" x1="${m.l}" x2="${m.l + iw}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+    const paso = Math.ceil(n / Math.max(1, Math.floor(iw / 46)));
+    o.cats.forEach((c, ci) => { if (ci === n - 1 || (ci % paso === 0 && n - 1 - ci >= paso)) g += `<text x="${X(ci)}" y="${H - 8}" text-anchor="middle">${esc(c.corto || c.label)}</text>`; });
+    let lineas = "", etiquetas = [];
+    o.series.forEach(s => {
+      let d = "", last = null;
+      o.cats.forEach((_, ci) => {
+        const v = o.valor(ci, s.key);
+        if (v == null || !isFinite(v)) { last = null; return; }
+        d += `${last == null ? "M" : "L"}${X(ci)},${Y(v)}`; last = ci;
+      });
+      lineas += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.ancho || 2}" stroke-linejoin="round" stroke-linecap="round"/>`;
+      for (let ci = n - 1; ci >= 0; ci--) { const v = o.valor(ci, s.key); if (v != null && isFinite(v)) { etiquetas.push({ s, y: Y(v), x: X(ci), v }); break; } }
+    });
+    etiquetas.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < etiquetas.length; i++) if (etiquetas[i].y - etiquetas[i - 1].y < 14) etiquetas[i].y = etiquetas[i - 1].y + 14;
+    const dl = etiquetas.map(e => `<text class="dl" x="${e.x + 8}" y="${e.y + 4}">${esc(e.s.label)} ${f(e.v)}</text>`).join("");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${lineas}${dl}<g class="hover"></g><rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/></svg>`;
+    const svg = el.querySelector("svg"), $h = svg.querySelector(".hover");
+    svg.addEventListener("mousemove", ev => {
+      const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+      const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+      const ci = Math.max(0, Math.min(n - 1, Math.round(n === 1 ? 0 : ((p.x - m.l) / iw) * (n - 1))));
+      const x = X(ci);
+      let h = `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1"/>`;
+      const filas = [];
+      o.series.forEach(s => { const v = o.valor(ci, s.key); if (v == null || !isFinite(v)) return;
+        h += `<circle cx="${x}" cy="${Y(v)}" r="4.5" fill="${s.color}" stroke="var(--card)" stroke-width="2"/>`; filas.push({ s, v }); });
+      $h.innerHTML = h;
+      mostrarTip(`<b>${esc(o.cats[ci].label)}</b>` + (filas.length ? filas.map(x => `<div><span><i style="background:${x.s.color}"></i>${esc(x.s.label)}</span><span>${o.fmtV ? o.fmtV(x.v, ci, x.s.key) : f(x.v)}</span></div>`).join("") : `<div><span>Sin datos</span></div>`), ev);
+    });
+    svg.addEventListener("mouseleave", () => { $h.innerHTML = ""; ocultarTip(); });
   }
 
   // Correlación de Pearson + recta de mínimos cuadrados (y = a + b·x)
@@ -1427,19 +1489,38 @@
   const DIAS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
   const DIAS_L = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 
+  // Series oficiales (API pública de datos.gob.ar; se actualiza sola cuando el INDEC / la UTDT publican).
+  // ipc = IPC nacional INDEC · ripte = salario formal promedio · shop = ventas en shoppings a precios
+  // constantes (INDEC) · icc = índice de confianza del consumidor (Universidad Di Tella).
+  const ECO_IDS = { ipc: "148.3_INIVELNAL_DICI_M_26", ripte: "158.1_REPTE_0_0_5", shop: "458.1_VENTAS_TOTNAL_0_M_42_19", icc: "380.3_ICC_NACIONNAL_0_T_12" };
+  let _eco = null;
+  async function leerEconomia() {
+    if (_eco && Date.now() - _eco.t < 6 * 3600e3) return _eco.d;
+    try {
+      const keys = Object.keys(ECO_IDS);
+      const r = await fetch(`https://apis.datos.gob.ar/series/api/series/?ids=${keys.map(k => ECO_IDS[k]).join(",")}&start_date=2021-01-01&format=json&limit=1000`);
+      const j = await r.json();
+      const d = {};
+      j.data.forEach(row => { const km = row[0].slice(0, 7); d[km] = {}; keys.forEach((k, i) => { if (row[i + 1] != null) d[km][k] = row[i + 1]; }); });
+      _eco = { t: Date.now(), d };
+      return d;
+    } catch (e) { return null; }
+  }
+
   function vistaGraficos() {
     return { sec: "graficos", titulo: "Gráficos", render: async el => {
       cargando(el, "Armando los gráficos…");
       const hoy = hoyAR(), kmHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
       const kmMenos = (km, k) => { const [a, mm] = km.split("-").map(Number); const d = new Date(a, mm - 1 - k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
       const desdeKm = grUI.rango === "todo" ? "2022-01" : kmMenos(kmHoy, +grUI.rango - 1);
-      let P, A, DH, PC, IX;
+      let P, A, DH, PC, IX, ECO;
       try {
-        [P, A, DH, PC, IX] = await Promise.all([
+        [P, A, DH, PC, IX, ECO] = await Promise.all([
           asegurarPnl(), api("/web/analisis"),
           api(`/web/dia-hora?desde=${desdeKm}-01&hasta=${iso(hoy)}`),
           api(`/web/productos-cambio?dias=${grUI.dias}`),
           grUI.axi ? api("/forecast/indice-hechizo").catch(() => null) : null,
+          leerEconomia(),
         ]);
       } catch (e) { return errorEn(el, e); }
 
@@ -1488,6 +1569,18 @@
           <div class="chart-note">Más a la derecha = más publicidad; más arriba = más ventas. Los meses más recientes, más fuertes.</div>
           <div class="chart-note">Correlación no es causa: si las ventas suben por temporada y la publicidad se sube en esos mismos meses, también van juntas.</div>
           <div data-r="pv-datos"></div></div>
+
+        <div class="card"><div class="chart-head"><h3>¿Más publicidad = más ganancia?</h3><span class="count">por trimestre · ${grUI.rango === "todo" ? "desde 2023" : "desde 2024"}</span><span class="spacer"></span><span data-r="pg-ley"></span></div>
+          <div class="chart" data-r="pg"></div>
+          <div class="chart-note">Barras = lo invertido en publicidad. Línea fuerte = ventas. Línea de color = <b>ganancia</b> (resultado neto del P&L, ya descontada la publicidad y todos los costos). Si la publicidad sube y las ventas suben pero la ganancia no, ese peso extra no está dejando plata. El trimestre en curso va clarito.</div>
+          <div data-r="pg-datos"></div></div>
+
+        <div class="card"><div class="chart-head"><h3>Hechizo y la economía</h3><span class="count" data-r="eco-sub"></span></div>
+          <div class="kpis" data-r="eco-kpis" style="margin:4px 0 12px"></div>
+          <div class="chart" data-r="eco"></div>
+          <div class="chart-note">Cada línea es cuánto cambió contra el mismo mes del año anterior, descontada la inflación (promedio de 3 meses para que se lea la tendencia). Hechizo ajustado por el IPC del INDEC para compararlo igual que las series oficiales.
+            Fuentes: INDEC (IPC, ventas en shoppings), Secretaría de Trabajo (RIPTE: salario formal) y Universidad Di Tella (confianza del consumidor), vía datos.gob.ar. Se actualizan solas cuando se publican, con 1 a 2 meses de atraso; no hay pronóstico oficial de estas series.</div>
+          <div data-r="eco-datos"></div></div>
 
         <div class="grid2">
           <div class="card"><div class="chart-head"><h3>Clientes nuevos y recurrentes</h3><span class="spacer"></span>${leyenda(SER_CLI)}</div>
@@ -1595,9 +1688,103 @@
           pts.map(p => ({ m: p.label, ...pubMes[p.ci], p: p.x, v: p.y, r: p.y / p.x })).reverse());
       };
 
+      // ── ¿Más publicidad = más ganancia? (por trimestre, con AxI si está prendido)
+      const dibujarPG = () => {
+        const desdeQ = grUI.rango === "todo" ? "2023-01" : "2024-01";
+        const trims = [];
+        P.meses.filter(km => km >= desdeQ && km <= kmHoy).forEach(km => {
+          const q = `${km.slice(0, 4)}-T${Math.floor((+km.slice(5) - 1) / 3) + 1}`;
+          let t = trims[trims.length - 1];
+          if (!t || t.q !== q) { t = { q, meses: [], pub: 0, ven: 0, gan: 0 }; trims.push(t); }
+          const g = agregados(P, [km]), f = fx(km);
+          t.meses.push(km);
+          t.pub += -(P.val("pub_meta", km) + P.val("pub_gads", km) + P.val("pub_agencia", km)) * f;
+          t.ven += g.ingresos * f;
+          t.gan += g.resultado * f;
+        });
+        const enCurso = t => t.meses.includes(kmHoy) || t.meses.length < 3;
+        const catsQ = trims.map(t => ({ label: `${t.q.slice(6)}º trimestre ${t.q.slice(0, 4)}${enCurso(t) ? " (en curso)" : ""}`, corto: `${t.q.slice(5)} ${t.q.slice(2, 4)}` }));
+        const serPub = [{ key: "pub", label: "Publicidad", color: "var(--accent2)" }];
+        const lineas = [
+          { key: "ven", label: "Ventas", color: "var(--text)", valor: i => trims[i].ven },
+          { key: "gan", label: "Ganancia", color: "var(--success)", valor: i => trims[i].gan },
+        ];
+        el.querySelector('[data-r="pg-ley"]').innerHTML = leyenda([...serPub, ...lineas]);
+        graficoBarrasLinea(el.querySelector('[data-r="pg"]'), {
+          cats: catsQ, series: serPub, valor: i => trims[i].pub, lineas,
+          enCurso: i => enCurso(trims[i]), fmtY: moneyK, fmtV: money,
+          extraTip: i => {
+            const t = trims[i]; if (!t.pub) return "";
+            return `<div class="tot"><span>Ventas por $1 de publicidad</span><span>${nf2.format(Math.round(t.ven / t.pub * 10) / 10)}x</span></div>`
+              + `<div><span>Ganancia por $1 de publicidad</span><span>${nf2.format(Math.round(t.gan / t.pub * 100) / 100)}x</span></div>`;
+          },
+        });
+        el.querySelector('[data-r="pg-datos"]').innerHTML = verDatos(
+          [{ key: "m", label: "Trimestre" }, { key: "pub", label: "Publicidad", num: true, fmt: money }, { key: "ven", label: "Ventas", num: true, fmt: money },
+           { key: "gan", label: "Ganancia (resultado neto)", num: true, fmt: money }, { key: "vp", label: "Ventas / publicidad", num: true, fmt: v => v == null ? "–" : nf2.format(v) + "x" },
+           { key: "gp", label: "Ganancia / publicidad", num: true, fmt: v => v == null ? "–" : nf2.format(v) + "x" }],
+          trims.map((t, i) => ({ m: catsQ[i].label, pub: t.pub, ven: t.ven, gan: t.gan, vp: t.pub ? t.ven / t.pub : null, gp: t.pub ? t.gan / t.pub : null })).reverse());
+      };
+
+      // ── Hechizo y la economía (variación contra el mismo mes del año anterior, en términos reales)
+      const dibujarEco = () => {
+        const cont = el.querySelector('[data-r="eco"]');
+        if (!ECO) {
+          cont.innerHTML = `<div class="count">No se pudieron leer los datos oficiales (datos.gob.ar). Probá de nuevo más tarde.</div>`;
+          return;
+        }
+        const kmAnt = km => `${+km.slice(0, 4) - 1}-${km.slice(5)}`;
+        const kmMenos1 = (km, k) => kmMenos(km, k);
+        const nivel = {
+          h: km => (km < kmHoy && P.meses.includes(km) && ECO[km]?.ipc) ? agregados(P, [km]).ingresos / ECO[km].ipc : null,
+          ripte: km => ECO[km]?.ripte && ECO[km]?.ipc ? ECO[km].ripte / ECO[km].ipc : null,
+          shop: km => ECO[km]?.shop ?? null,
+          icc: km => ECO[km]?.icc ?? null,
+        };
+        const yoy = (k, km) => { const a = nivel[k](km), b = nivel[k](kmAnt(km)); return a && b ? a / b - 1 : null; };
+        const mm3 = (k, km) => { const v = [0, 1, 2].map(j => yoy(k, kmMenos1(km, j))); return v.every(x => x != null) ? (v[0] + v[1] + v[2]) / 3 : null; };
+        // Siempre desde ene-2025 (no sigue el rango de arriba: con 12 meses quedarían muy pocos puntos).
+        // Antes, Hechizo crecía por su propio arranque (+50% a +190% por año) sin importar la economía.
+        const desdeE = "2025-01";
+        const kms = [];
+        for (let km = desdeE; km < kmHoy; km = kmMenos(km, -1)) kms.push(km);
+        const SER_ECO = [
+          { key: "h", label: "Hechizo", color: "var(--text)", ancho: 3 },
+          { key: "ripte", label: "Salario real", color: "var(--s1)" },
+          { key: "shop", label: "Shoppings", color: "var(--s2)" },
+          { key: "icc", label: "Confianza consumidor", color: "var(--s4)" },
+        ];
+        // hasta el último mes donde hay al menos una serie oficial
+        while (kms.length && SER_ECO.slice(1).every(s => mm3(s.key, kms[kms.length - 1]) == null) && mm3("h", kms[kms.length - 1]) == null) kms.pop();
+        const catsE = kms.map(km => ({ label: mesLabel(km), corto: MESES[+km.slice(5) - 1] + " " + km.slice(2, 4), km }));
+        const ultimo = k => { for (let i = kms.length - 1; i >= 0; i--) if (yoy(k, kms[i]) != null) return catsE[i].label; return "–"; };
+        el.querySelector('[data-r="eco-sub"]').textContent = `desde ${mesLabel(desdeE).toLowerCase()} · último dato oficial: ${ultimo("shop").toLowerCase()}`;
+
+        // Correlación de cada serie con Hechizo (meses con los dos datos, sin suavizar)
+        const corrCon = k => {
+          const pts = kms.map(km => ({ x: yoy(k, km), y: yoy("h", km) })).filter(p => p.x != null && p.y != null);
+          const r = regresion(pts); return r ? { r: r.r, n: pts.length } : null;
+        };
+        el.querySelector('[data-r="eco-kpis"]').innerHTML = SER_ECO.slice(1).map(s => {
+          const c = corrCon(s.key);
+          const txt = !c ? "–" : (Math.abs(c.r) >= 0.7 ? "Fuerte" : Math.abs(c.r) >= 0.4 ? "Moderada" : "Débil") + " · " + nf2.format(Math.round(c.r * 100) / 100);
+          return `<div class="kpi"><div class="kpi-l"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.color};margin-right:6px"></i>Hechizo vs ${esc(s.label.toLowerCase())}</div><div class="kpi-v">${txt}</div><div class="count">${c ? `correlación en ${c.n} meses` : "sin datos suficientes"}</div></div>`;
+        }).join("");
+
+        graficoLineasPct(cont, {
+          cats: catsE, series: SER_ECO, valor: (ci, k) => mm3(k, kms[ci]),
+          fmtV: (v, ci, k) => { const y = yoy(k, kms[ci]); return `${pct(v)} (promedio 3 meses)${y != null ? ` · ese mes ${pct(y)}` : ""}`; },
+        });
+        el.querySelector('[data-r="eco-datos"]').innerHTML = verDatos(
+          [{ key: "m", label: "Mes" }, ...SER_ECO.map(s => ({ key: s.key, label: s.label + " (vs año anterior)", num: true, fmt: v => v == null ? "–" : pct(v) }))],
+          kms.map((km, i) => ({ m: catsE[i].label, ...Object.fromEntries(SER_ECO.map(s => [s.key, yoy(s.key, km)])) })).reverse());
+      };
+
       const dibujar = () => {
         mapaCalor(el.querySelector('[data-r="calor"]'), { dias: DIAS, diasL: DIAS_L, celdas });
         dibujarPV();
+        dibujarPG();
+        dibujarEco();
         graficoApilado(el.querySelector('[data-r="pub"]'), {
           cats, series: SER_PUB, valor: (ci, k) => pubMes[ci][k], fmtY: moneyK, fmtV: money,
           onClick: ci => abrir(vistaResumen(cats[ci].km, cats[ci].km, "Publicidad")),
