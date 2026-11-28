@@ -1408,7 +1408,7 @@
     const tieneHoy = ventasData?.hoy?.fecha === hoyStr;
     const unaHoraMs = 1 * 60 * 60 * 1000;
     const datosViejos = (Date.now() - ultimaLecturaVentasMs) >= unaHoraMs;
-    if (!tieneHoy) { await cargarVentas({ silent: true }); return; }
+    if (!tieneHoy || !ventasData?.diasRecientes?.length) { await cargarVentas({ silent: true }); return; }
     if (datosViejos) await refrescarVentas();  // tiene datos de hoy pero pasó 1h → refresca TiendaNube
   }
 
@@ -1703,7 +1703,8 @@
       const ahoraAR = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
       const pad = n => String(n).padStart(2, "0");
       const hoyStr = `${ahoraAR.getFullYear()}-${pad(ahoraAR.getMonth()+1)}-${pad(ahoraAR.getDate())}`;
-      if (ventasData.hoy.fecha === hoyStr) return;
+      // Sin los días recientes (solo llegó "hoy" de TiendaNube) falta el gráfico: hay que ir a la base.
+      if (ventasData.hoy.fecha === hoyStr && ventasData.diasRecientes?.length) return;
     }
     await cargarVentas({ silent: true, mostrarSpinner: false });
   }
