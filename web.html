@@ -443,7 +443,9 @@
     return { porRubro, porCat, resultado, ingresos, margen: ingresos ? resultado / ingresos : null, estReal };
   }
 
-  const pnlUI = { modo: null, abiertas: new Set(["Ingresos"]) };
+  const pnlUI = { modo: null, abiertas: new Set(["Ingresos"]),
+    costo: (() => { try { return localStorage.getItem("hechizo_web_costo") || "compras"; } catch (e) { return "compras"; } })() };
+  const MARKUP = 2.8;   // supuesto de margen: precio de venta = 2,8 × costo (el mismo de "Est. resultado real")
 
   // Índice de inflación Hechizo (el mismo de Gráficos y de la app), cacheado 6 h
   let _ixHechizo = null;
@@ -463,7 +465,12 @@
       const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).filter(k => k <= kmHoy).sort().pop()]) : null;
       const conAxi = !!(grUI.axi && idx && idxHoy);
       const fx = km => conAxi && idx[km] ? idxHoy / idx[km] : 1;
-      const P = conAxi ? { ...P0, val: (rub, km) => P0.val(rub, km) * fx(km) } : P0;
+      const PA = conAxi ? { ...P0, val: (rub, km) => P0.val(rub, km) * fx(km) } : P0;
+      // Costo real: en vez de las compras del mes, lo vendido (minorista + mayorista) ÷ 2,8
+      const costoReal = pnlUI.costo === "real";
+      const P = costoReal ? { ...PA,
+        val: (rub, km) => rub === "compras" ? -(PA.val("ventas_min", km) + PA.val("ventas_may", km)) / MARKUP : PA.val(rub, km),
+        filas: PA.filas.map(f => f.rubro === "compras" ? { ...f, desc: "Costo estimado (ventas ÷ 2,8)" } : f) } : PA;
       const notaPesos = conAxi ? `Montos en pesos de ${MESES_L[hoy.getMonth()].toLowerCase()} ${hoy.getFullYear()}, ajustados por inflación Hechizo. Al tocar un número, el detalle se ve en pesos de cada mes.`
         : grUI.axi ? "Pesos de cada mes (no se pudo leer el índice de inflación)." : "Pesos de cada mes, sin ajustar por inflación.";
       if (!pnlUI.modo) pnlUI.modo = P.anios.includes(String(hoy.getFullYear())) ? String(hoy.getFullYear()) : P.anios[P.anios.length - 1];
@@ -476,6 +483,7 @@
       const colTot = { label: pnlUI.modo === "anual" ? "Total" : `Total ${pnlUI.modo}`, meses: todos, d: columnas[0]?.d, h: columnas[columnas.length - 1]?.h, tot: true };
       const cols = [...columnas, colTot];
       const ag = cols.map(c => agregados(P, c.meses));
+      const agCompras = costoReal ? cols.map(c => agregados(PA, c.meses)) : null;   // para comparar con el de compras
 
       const agTot = ag[ag.length - 1];
       el.innerHTML = `
@@ -485,7 +493,9 @@
           <div class="kpi"><div class="kpi-l">Ingresos ${esc(colTot.label.replace("Total ", ""))}</div><div class="kpi-v">${money(agTot.ingresos)}</div></div>
           <div class="kpi"><div class="kpi-l">Resultado neto</div><div class="kpi-v ${agTot.resultado < 0 ? "neg" : "pos"}">${money(agTot.resultado)}</div></div>
           <div class="kpi"><div class="kpi-l">Margen</div><div class="kpi-v">${pct(agTot.margen)}</div></div>
-          <div class="kpi"><div class="kpi-l">Est. resultado real</div><div class="kpi-v">${money(agTot.estReal)}</div></div>
+          ${costoReal
+            ? `<div class="kpi"><div class="kpi-l">Resultado con compras</div><div class="kpi-v">${money(agCompras[agCompras.length - 1].resultado)}</div><div class="count">el de siempre, con lo que se pagó a proveedores</div></div>`
+            : `<div class="kpi"><div class="kpi-l">Est. resultado real</div><div class="kpi-v">${money(agTot.estReal)}</div></div>`}
         </div>
         <div class="toolbar">
           ${P.anios.map(a => `<button class="chip${pnlUI.modo === a ? " active" : ""}" data-m="${a}">${a}</button>`).join("")}
@@ -493,9 +503,10 @@
           <span class="spacer"></span>
           <button class="chip" data-r="expand">Abrir todo</button><button class="chip" data-r="collapse">Cerrar todo</button>
           <button class="chip" data-r="csv">⤓ CSV</button>
+          <div class="seg-toggle" title="Costo de mercadería: lo comprado a proveedores en el mes, o el costo de lo vendido estimado con el margen (ventas ÷ 2,8)"><button data-costo="compras" class="${costoReal ? "" : "on"}">Compras</button><button data-costo="real" class="${costoReal ? "on" : ""}">Costo real</button></div>
           <div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva cada mes a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>
         </div>
-        <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}</div>
+        <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}${costoReal ? " Costo de mercadería estimado: ventas minoristas y mayoristas ÷ 2,8 (no incluye las ventas manuales del bot)." : ""}</div>
         <div class="tbl-wrap pnl-wrap"><table class="pnl"><thead></thead><tbody></tbody></table></div>`;
 
       const $thead = el.querySelector("thead"), $tbody = el.querySelector("tbody");
@@ -510,12 +521,15 @@
         html += `<tr class="cat${open ? " open" : ""}" data-cat="${esc(cat)}"><td>${esc(CAT_LABEL[cat] || cat)}</td>${ag.map((a, ci) => td(a.porCat[cat], ci, `data-tcat="${esc(cat)}"`)).join("")}</tr>`;
         if (open) P.filas.filter(f => f.cat === cat).forEach(f => {
           if (!ag.some(a => a.porRubro[f.rubro])) return;
-          html += `<tr class="rub"><td>${esc(f.desc)}</td>${ag.map((a, ci) => td(a.porRubro[f.rubro], ci, `data-rub="${f.rubro}"`)).join("")}</tr>`;
+          const estimado = costoReal && f.rubro === "compras";   // calculado: no hay movimientos para abrir
+          html += `<tr class="rub"><td>${esc(f.desc)}</td>${ag.map((a, ci) => td(a.porRubro[f.rubro], ci, estimado ? "" : `data-rub="${f.rubro}"`)).join("")}</tr>`;
         });
       });
       html += `<tr class="tot"><td>Resultado neto</td>${ag.map((a, ci) => td(a.resultado, ci, 'data-res="1"')).join("")}</tr>`;
       html += `<tr class="sub"><td>Margen sobre ingresos</td>${ag.map(a => `<td>${pct(a.margen)}</td>`).join("")}</tr>`;
-      html += `<tr class="sub"><td title="Resultado sumando compras y restando un costo estimado de ventas/2,8">Est. resultado real</td>${ag.map(a => `<td class="${a.estReal < 0 ? "neg" : ""}">${num(a.estReal)}</td>`).join("")}</tr>`;
+      html += costoReal
+        ? `<tr class="sub"><td title="El resultado de siempre, con las compras del mes como costo">Resultado con compras</td>${agCompras.map(a => `<td class="${a.resultado < 0 ? "neg" : ""}">${num(a.resultado)}</td>`).join("")}</tr>`
+        : `<tr class="sub"><td title="Resultado sumando compras y restando un costo estimado de ventas/2,8">Est. resultado real</td>${ag.map(a => `<td class="${a.estReal < 0 ? "neg" : ""}">${num(a.estReal)}</td>`).join("")}</tr>`;
       $tbody.innerHTML = html;
 
       $tbody.addEventListener("click", e => {
@@ -538,6 +552,11 @@
         try { localStorage.setItem("hechizo_web_axi", grUI.axi ? "1" : "0"); } catch (e) {}
         render();
       }));
+      el.querySelectorAll("[data-costo]").forEach(b => b.addEventListener("click", () => {
+        pnlUI.costo = b.dataset.costo;
+        try { localStorage.setItem("hechizo_web_costo", pnlUI.costo); } catch (e) {}
+        render();
+      }));
       el.querySelector('[data-r="expand"]').addEventListener("click", () => { P.cats.forEach(c => pnlUI.abiertas.add(c)); render(); });
       el.querySelector('[data-r="collapse"]').addEventListener("click", () => { pnlUI.abiertas.clear(); render(); });
       el.querySelector('[data-r="csv"]').addEventListener("click", () => {
@@ -547,7 +566,7 @@
           P.filas.filter(f => f.cat === cat).forEach(f => filas.push({ c: "   " + f.desc, ...Object.fromEntries(ag.map((a, i) => [i, a.porRubro[f.rubro]])) }));
         });
         filas.push({ c: "Resultado neto", ...Object.fromEntries(ag.map((a, i) => [i, a.resultado])) });
-        exportarCSV(`Hechizo P&L ${pnlUI.modo}${conAxi ? " (con AxI)" : ""}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
+        exportarCSV(`Hechizo P&L ${pnlUI.modo}${conAxi ? " (con AxI)" : ""}${costoReal ? " (costo real)" : ""}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
       });
     }};
   }
