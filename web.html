@@ -932,6 +932,44 @@
     svg.addEventListener("mouseleave", () => { $h.innerHTML = ""; ocultarTip(); });
   }
 
+  // Dispersión con recta de tendencia. o: { puntos:[{x,y,label}], reg:{a,b}|null, fmtX, fmtY, color, tip(p) }
+  function graficoDispersion(el, o) {
+    const W = Math.max(320, el.clientWidth), H = 240, m = { l: 62, r: 14, t: 12, b: 34 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const maxX = niceMax(Math.max(...o.puntos.map(p => p.x), 1)), maxY = niceMax(Math.max(...o.puntos.map(p => p.y), 1));
+    const X = v => m.l + (v / maxX) * iw, Y = v => m.t + ih - (v / maxY) * ih;
+    let g = "";
+    for (let i = 0; i <= 4; i++) {
+      const vy = (maxY / 4) * i, y = Y(vy), vx = (maxX / 4) * i, x = X(vx);
+      g += `<line class="${i ? "gl" : "ax"}" x1="${m.l}" x2="${W - m.r}" y1="${y}" y2="${y}"/><text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${o.fmtY(vy)}</text>`;
+      g += `<text x="${x}" y="${m.t + ih + 16}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${o.fmtX(vx)}</text>`;
+    }
+    g += `<text x="${m.l + iw / 2}" y="${H - 2}" text-anchor="middle">publicidad del mes →</text>`;
+    if (o.reg && o.puntos.length > 1) {
+      const xs = o.puntos.map(p => p.x), x1 = Math.min(...xs), x2 = Math.max(...xs);
+      g += `<line x1="${X(x1)}" y1="${Y(o.reg.a + o.reg.b * x1)}" x2="${X(x2)}" y2="${Y(o.reg.a + o.reg.b * x2)}" stroke="var(--axis)" stroke-width="2" stroke-dasharray="5,4"/>`;
+    }
+    const n = o.puntos.length;
+    const pts = o.puntos.map((p, i) => `<circle class="seg" data-i="${i}" cx="${X(p.x)}" cy="${Y(p.y)}" r="5" fill="${o.color}" fill-opacity="${(0.25 + 0.75 * (i + 1) / n).toFixed(2)}" stroke="var(--card)" stroke-width="2"/>`).join("");
+    const hits = o.puntos.map((p, i) => `<circle data-i="${i}" cx="${X(p.x)}" cy="${Y(p.y)}" r="12" fill="transparent" style="cursor:pointer"/>`).join("");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${g}${pts}${hits}</svg>`;
+    const svg = el.querySelector("svg");
+    svg.addEventListener("mousemove", ev => { const t = ev.target.closest("[data-i]"); if (!t) return ocultarTip(); mostrarTip(o.tip(o.puntos[+t.dataset.i]), ev); });
+    svg.addEventListener("mouseleave", ocultarTip);
+  }
+
+  // Correlación de Pearson + recta de mínimos cuadrados (y = a + b·x)
+  function regresion(pts) {
+    const n = pts.length;
+    if (n < 3) return null;
+    const mx = pts.reduce((s, p) => s + p.x, 0) / n, my = pts.reduce((s, p) => s + p.y, 0) / n;
+    let sxy = 0, sxx = 0, syy = 0;
+    pts.forEach(p => { sxy += (p.x - mx) * (p.y - my); sxx += (p.x - mx) ** 2; syy += (p.y - my) ** 2; });
+    if (!sxx || !syy) return null;
+    const b = sxy / sxx;
+    return { r: sxy / Math.sqrt(sxx * syy), b, a: my - b * mx };
+  }
+
   // ═══════════════════ COBRANZAS ═══════════════════
   const FORMAS = [
     { key: "Mercado Pago", color: "var(--s1)" },
@@ -1320,6 +1358,7 @@
   // axi = ajuste por inflación Hechizo (índice de precios propio, /forecast/indice-hechizo, el mismo
   // que usa Estadísticas en la app del celu). Prendido por defecto; se recuerda en este navegador.
   const grUI = { rango: "12", dias: 90, prodPor: "unidades",
+    agencia: (() => { try { return localStorage.getItem("hechizo_web_pv_agencia") !== "0"; } catch (e) { return true; } })(),
     axi: (() => { try { return localStorage.getItem("hechizo_web_axi") !== "0"; } catch (e) { return true; } })() };
   const DIAS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
   const DIAS_L = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
@@ -1373,6 +1412,18 @@
             <div class="chart" data-r="roas"></div>
             <div class="chart-note">Ingresos del mes ÷ publicidad del mes (Meta + Google + agencia). No es atribución por campaña: incluye ventas que hubieran ocurrido igual.</div></div>
         </div>
+
+        <div class="card"><div class="chart-head"><h3>Publicidad y ventas: ¿van juntas?</h3><span class="count">${esc(nombreRango)} · sin el mes en curso</span><span class="spacer"></span>
+            <div class="seg-toggle" title="Sumar o no lo que se le paga a la agencia dentro de la publicidad"><button data-pvag="1" class="${grUI.agencia ? "on" : ""}">Con agencia</button><button data-pvag="0" class="${grUI.agencia ? "" : "on"}">Sin agencia</button></div></div>
+          <div class="kpis" data-r="pv-kpis" style="margin:4px 0 12px"></div>
+          <div class="grid2" style="margin:0">
+            <div><div class="chart-head"><h3 style="font-size:13px">Evolución (100 = promedio del período)</h3></div><div class="chart" data-r="pv-ev"></div>
+              <div class="chart-note">Las dos series en la misma escala: si suben y bajan a la par, van juntas.</div></div>
+            <div><div class="chart-head"><h3 style="font-size:13px">Cada punto es un mes</h3></div><div class="chart" data-r="pv-disp"></div>
+              <div class="chart-note">Más a la derecha = más publicidad; más arriba = más ventas. Los meses más recientes, más fuertes.</div></div>
+          </div>
+          <div class="chart-note">Correlación no es causa: si las ventas suben por temporada y la publicidad se sube en esos mismos meses, también van juntas.</div>
+          <div data-r="pv-datos"></div></div>
 
         <div class="grid2">
           <div class="card"><div class="chart-head"><h3>Clientes nuevos y recurrentes</h3><span class="spacer"></span>${leyenda(SER_CLI)}</div>
@@ -1437,8 +1488,48 @@
       const prodFilas = [...suben, ...bajan];
       const fmtProd = v => grUI.prodPor === "unidades" ? nf0.format(v) : money(v);
 
+      // ── Publicidad y ventas: se redibuja sola al cambiar con/sin agencia (sin volver a pedir datos)
+      const dibujarPV = () => {
+        const pubDe = ci => pubMes[ci].meta + pubMes[ci].gads + (grUI.agencia ? pubMes[ci].ag : 0);
+        const idxs = cats.map((c, ci) => ci).filter(ci => cats[ci].km < kmHoy && pubDe(ci) > 0);
+        const elEv = el.querySelector('[data-r="pv-ev"]'), elDisp = el.querySelector('[data-r="pv-disp"]');
+        if (idxs.length < 3) {
+          el.querySelector('[data-r="pv-kpis"]').innerHTML = `<div class="count">Hacen falta al menos 3 meses con publicidad.</div>`;
+          elEv.innerHTML = elDisp.innerHTML = ""; el.querySelector('[data-r="pv-datos"]').innerHTML = "";
+          return;
+        }
+        const pts = idxs.map(ci => ({ x: pubDe(ci), y: ingMes[ci], ci, label: cats[ci].label }));
+        const reg = regresion(pts);
+        const sumV = pts.reduce((a, p) => a + p.y, 0), sumP = pts.reduce((a, p) => a + p.x, 0);
+        const promV = sumV / pts.length, promP = sumP / pts.length;
+        const fuerza = !reg ? "–" : Math.abs(reg.r) >= 0.7 ? "Fuerte" : Math.abs(reg.r) >= 0.4 ? "Moderada" : "Débil";
+        el.querySelector('[data-r="pv-kpis"]').innerHTML = `
+          <div class="kpi"><div class="kpi-l">Correlación</div><div class="kpi-v">${reg ? `${fuerza} · ${nf2.format(Math.round(reg.r * 100) / 100)}` : "–"}</div>
+            <div class="count">${reg ? (reg.r < 0 ? "van en sentido contrario" : "1 = siempre juntas · 0 = sin relación") : ""}</div></div>
+          <div class="kpi"><div class="kpi-l">$100K más de publicidad en un mes</div><div class="kpi-v">${reg && reg.b > 0 ? "≈ " + money(reg.b * 100000) : "–"}</div><div class="count">más de ventas, según la tendencia</div></div>
+          <div class="kpi"><div class="kpi-l">Ventas por cada $1 de publicidad</div><div class="kpi-v">${nf2.format(Math.round(sumV / sumP * 10) / 10)}x</div><div class="count">publicidad = ${pct(sumP / sumV)} de las ventas</div></div>
+          <div class="kpi"><div class="kpi-l">Publicidad promedio por mes</div><div class="kpi-v">${money(promP)}</div><div class="count">ventas promedio ${money(promV)}</div></div>`;
+        const SER_PV = [{ key: "v", label: "Ventas", color: "var(--s1)" }, { key: "p", label: grUI.agencia ? "Publicidad" : "Publicidad sin agencia", color: "var(--s2)" }];
+        const catsPV = idxs.map(ci => cats[ci]);
+        graficoLineas(elEv, {
+          cats: catsPV, series: SER_PV,
+          valor: (i, k) => k === "v" ? ingMes[idxs[i]] / promV * 100 : pubDe(idxs[i]) / promP * 100,
+          fmtY: v => nf0.format(v), fmtV: (v, i, k) => `${nf0.format(v)} · ${money(k === "v" ? ingMes[idxs[i]] : pubDe(idxs[i]))}`,
+        });
+        graficoDispersion(elDisp, {
+          puntos: pts, reg, fmtX: moneyK, fmtY: moneyK, color: "var(--s1)",
+          tip: p => `<b>${esc(p.label)}</b><div><span>Publicidad</span><span>${money(p.x)}</span></div><div><span>Ventas</span><span>${money(p.y)}</span></div><div class="tot"><span>Ventas por $1</span><span>${nf2.format(Math.round(p.y / p.x * 10) / 10)}x</span></div>`,
+        });
+        el.querySelector('[data-r="pv-datos"]').innerHTML = verDatos(
+          [{ key: "m", label: "Mes" }, { key: "meta", label: "Meta", num: true, fmt: money }, { key: "gads", label: "Google", num: true, fmt: money },
+           { key: "ag", label: grUI.agencia ? "Agencia" : "Agencia (no incluida)", num: true, fmt: money }, { key: "p", label: "Publicidad", num: true, fmt: money },
+           { key: "v", label: "Ventas", num: true, fmt: money }, { key: "r", label: "Ventas / publicidad", num: true, fmt: v => nf2.format(v) + "x" }],
+          pts.map(p => ({ m: p.label, ...pubMes[p.ci], p: p.x, v: p.y, r: p.y / p.x })).reverse());
+      };
+
       const dibujar = () => {
         mapaCalor(el.querySelector('[data-r="calor"]'), { dias: DIAS, diasL: DIAS_L, celdas });
+        dibujarPV();
         graficoApilado(el.querySelector('[data-r="pub"]'), {
           cats, series: SER_PUB, valor: (ci, k) => pubMes[ci][k], fmtY: moneyK, fmtV: money,
           onClick: ci => abrir(vistaResumen(cats[ci].km, cats[ci].km, "Publicidad")),
@@ -1518,6 +1609,12 @@
 
       el.querySelectorAll("[data-rg]").forEach(b => b.addEventListener("click", () => { grUI.rango = b.dataset.rg; render(); }));
       el.querySelectorAll("[data-dias]").forEach(b => b.addEventListener("click", () => { grUI.dias = +b.dataset.dias; render(); }));
+      el.querySelectorAll("[data-pvag]").forEach(b => b.addEventListener("click", () => {
+        grUI.agencia = b.dataset.pvag === "1";
+        try { localStorage.setItem("hechizo_web_pv_agencia", grUI.agencia ? "1" : "0"); } catch (e) {}
+        el.querySelectorAll("[data-pvag]").forEach(x => x.classList.toggle("on", x === b));
+        dibujarPV();
+      }));
       el.querySelectorAll("[data-pp]").forEach(b => b.addEventListener("click", () => { grUI.prodPor = b.dataset.pp; render(); }));
       el.querySelectorAll("[data-axi]").forEach(b => b.addEventListener("click", () => {
         grUI.axi = b.dataset.axi === "1";
