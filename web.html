@@ -445,11 +445,27 @@
 
   const pnlUI = { modo: null, abiertas: new Set(["Ingresos"]) };
 
+  // Índice de inflación Hechizo (el mismo de Gráficos y de la app), cacheado 6 h
+  let _ixHechizo = null;
+  async function indiceHechizo() {
+    if (_ixHechizo && Date.now() - _ixHechizo.t < 6 * 3600e3) return _ixHechizo.d;
+    try { const d = await api("/forecast/indice-hechizo"); _ixHechizo = { t: Date.now(), d }; return d; } catch (e) { return null; }
+  }
+
   function vistaResultados() {
     return { sec: "resultados", titulo: "Estado de resultados", render: async el => {
       cargando(el);
-      let P; try { P = await asegurarPnl(); } catch (e) { return errorEn(el, e); }
+      let P0, IX; try { [P0, IX] = await Promise.all([asegurarPnl(), grUI.axi ? indiceHechizo() : null]); } catch (e) { return errorEn(el, e); }
       const hoy = hoyAR(); const kmHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
+      // Con AxI: cada mes llevado a pesos del mes actual (índice Hechizo); los totales suman pesos de hoy.
+      // Mismo botón y misma preferencia que en Gráficos.
+      const idx = IX && IX.meses ? IX.meses : null;
+      const idxHoy = idx ? (idx[kmHoy] || idx[Object.keys(idx).filter(k => k <= kmHoy).sort().pop()]) : null;
+      const conAxi = !!(grUI.axi && idx && idxHoy);
+      const fx = km => conAxi && idx[km] ? idxHoy / idx[km] : 1;
+      const P = conAxi ? { ...P0, val: (rub, km) => P0.val(rub, km) * fx(km) } : P0;
+      const notaPesos = conAxi ? `Montos en pesos de ${MESES_L[hoy.getMonth()].toLowerCase()} ${hoy.getFullYear()}, ajustados por inflación Hechizo. Al tocar un número, el detalle se ve en pesos de cada mes.`
+        : grUI.axi ? "Pesos de cada mes (no se pudo leer el índice de inflación)." : "Pesos de cada mes, sin ajustar por inflación.";
       if (!pnlUI.modo) pnlUI.modo = P.anios.includes(String(hoy.getFullYear())) ? String(hoy.getFullYear()) : P.anios[P.anios.length - 1];
 
       // Columnas: meses de un año, o años
@@ -477,7 +493,9 @@
           <span class="spacer"></span>
           <button class="chip" data-r="expand">Abrir todo</button><button class="chip" data-r="collapse">Cerrar todo</button>
           <button class="chip" data-r="csv">⤓ CSV</button>
+          <div class="seg-toggle" title="Ajuste por inflación Hechizo: lleva cada mes a pesos de hoy con el índice de precios propio de la tienda"><button data-axi="1" class="${grUI.axi ? "on" : ""}">Con AxI</button><button data-axi="0" class="${grUI.axi ? "" : "on"}">Sin AxI</button></div>
         </div>
+        <div class="count" style="margin:-4px 0 10px">${esc(notaPesos)}</div>
         <div class="tbl-wrap pnl-wrap"><table class="pnl"><thead></thead><tbody></tbody></table></div>`;
 
       const $thead = el.querySelector("thead"), $tbody = el.querySelector("tbody");
@@ -515,6 +533,11 @@
         }
       });
       el.querySelectorAll("[data-m]").forEach(b => b.addEventListener("click", () => { pnlUI.modo = b.dataset.m; render(); }));
+      el.querySelectorAll("[data-axi]").forEach(b => b.addEventListener("click", () => {
+        grUI.axi = b.dataset.axi === "1";
+        try { localStorage.setItem("hechizo_web_axi", grUI.axi ? "1" : "0"); } catch (e) {}
+        render();
+      }));
       el.querySelector('[data-r="expand"]').addEventListener("click", () => { P.cats.forEach(c => pnlUI.abiertas.add(c)); render(); });
       el.querySelector('[data-r="collapse"]').addEventListener("click", () => { pnlUI.abiertas.clear(); render(); });
       el.querySelector('[data-r="csv"]').addEventListener("click", () => {
@@ -524,7 +547,7 @@
           P.filas.filter(f => f.cat === cat).forEach(f => filas.push({ c: "   " + f.desc, ...Object.fromEntries(ag.map((a, i) => [i, a.porRubro[f.rubro]])) }));
         });
         filas.push({ c: "Resultado neto", ...Object.fromEntries(ag.map((a, i) => [i, a.resultado])) });
-        exportarCSV(`Hechizo P&L ${pnlUI.modo}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
+        exportarCSV(`Hechizo P&L ${pnlUI.modo}${conAxi ? " (con AxI)" : ""}`, [{ key: "c", label: "Concepto" }, ...cols.map((c, i) => ({ key: i, label: c.label, tipo: "money" }))], filas);
       });
     }};
   }
