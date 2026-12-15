@@ -66,6 +66,7 @@
     /* Ventas del mes / Por empaquetar: más grandes; apagados hasta que llega el dato nuevo */
     .kpi-grande { font-family:"DM Serif Display",serif; font-size:min(27px, 6.8vw); white-space:nowrap; font-weight:400; line-height:1.1; transition:opacity .3s, color .3s; }
     .kpi-viejo { opacity:.4; }
+    #ventas-hoy-total { transition:opacity .3s; }
     .kpi-act { font-size:11px; color:var(--muted); margin-top:4px; }
     .puntitos::after { content:"…"; display:inline-block; width:1.1em; text-align:left; animation:puntitos 1.2s steps(4,end) infinite; overflow:hidden; vertical-align:bottom; }
     @keyframes puntitos { 0% { width:0; } 100% { width:1.1em; } }
@@ -1467,7 +1468,13 @@
   // Hasta que llega el dato de esta apertura, el número guardado se ve apagado y abajo
   // dice "actualizando…"; cuando llega, se enciende.
   let ventasMesFresco = { mes: false, emp: false };
-  function marcarVentasMesViejo() { ventasMesFresco = { mes: false, emp: false }; renderVentasMes(); }
+  let ventasHoyFresco = false;
+  function marcarVentasMesViejo() {
+    ventasMesFresco = { mes: false, emp: false };
+    ventasHoyFresco = false;
+    renderVentasMes();
+    if (ventasData?.hoy) renderVentas(false);
+  }
 
   function renderVentasMes() {
     const elT = document.getElementById("ventas-mes-total"), elC = document.getElementById("ventas-mes-cant");
@@ -1597,6 +1604,7 @@
 
   // Pisa hoy/ayer con lo que devuelve TiendaNube (hechizo-ventas-service /ventas).
   function aplicarVentasTN(rj) {
+    ventasHoyFresco = true;
     aplicarMesDeVentas(rj.mes);
     if (!ventasData) ventasData = { pendientes_mes: null, diasRecientes: null };
     ventasData.hoy  = rj.hoy;
@@ -1784,7 +1792,11 @@
 
     const v = ventasData;
     document.getElementById("ventas-hoy-total").textContent = fmt(v.hoy.total);
-    document.getElementById("ventas-hoy-cant").textContent = v.hoy.cantidad + " pedidos pagados";
+    // Apagado y "actualizando…" hasta que Tiendanube confirma hoy en esta apertura
+    document.getElementById("ventas-hoy-total").classList.toggle("kpi-viejo", !ventasHoyFresco);
+    const cantHoyEl = document.getElementById("ventas-hoy-cant");
+    cantHoyEl.className = "ventas-sub" + (ventasHoyFresco ? "" : " puntitos");
+    cantHoyEl.textContent = ventasHoyFresco ? v.hoy.cantidad + " pedidos pagados" : "actualizando";
     const pendHoyEl = document.getElementById("ventas-hoy-pendiente");
     if (pendHoyEl) {
       const ph = v.pendientes_hoy;
