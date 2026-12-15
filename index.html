@@ -58,11 +58,17 @@
     .hero-value { font-family:"DM Serif Display",serif; font-size:36px; color:var(--text); line-height:1; margin-bottom:4px; }
     .hero-margin { font-size:13px; color:var(--muted); }
     .hero-margin span { color:var(--success); font-weight:500; }
-    .kpi-row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .kpi-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
     .kpi-card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; }
     .kpi-label { font-size:11px; color:var(--muted); margin-bottom:6px; }
     .kpi-value { font-size:18px; font-weight:500; color:var(--text); }
     .kpi-value.neg { color:var(--danger); }
+    /* Ventas del mes / Por empaquetar: más grandes; apagados hasta que llega el dato nuevo */
+    .kpi-grande { font-family:"DM Serif Display",serif; font-size:min(27px, 6.8vw); white-space:nowrap; font-weight:400; line-height:1.1; transition:opacity .3s, color .3s; }
+    .kpi-viejo { opacity:.4; }
+    .kpi-act { font-size:11px; color:var(--muted); margin-top:4px; }
+    .puntitos::after { content:"…"; display:inline-block; width:1.1em; text-align:left; animation:puntitos 1.2s steps(4,end) infinite; overflow:hidden; vertical-align:bottom; }
+    @keyframes puntitos { 0% { width:0; } 100% { width:1.1em; } }
     .section-title { font-size:11px; letter-spacing:2px; text-transform:uppercase; color:var(--muted); margin-bottom:2px; }
     .breakdown-card { background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; }
     .breakdown-row { display:flex; align-items:center; padding:12px 16px; border-bottom:1px solid var(--border); gap:10px; }
@@ -346,13 +352,13 @@
       <div class="kpi-row">
         <div class="kpi-card">
           <div class="kpi-label">Ventas del mes</div>
-          <div class="kpi-value" id="ventas-mes-total">—</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;" id="ventas-mes-cant"></div>
+          <div class="kpi-value kpi-grande kpi-viejo" id="ventas-mes-total">···</div>
+          <div class="kpi-act" id="ventas-mes-cant"></div>
         </div>
         <div class="kpi-card" style="cursor:pointer;" onclick="verPorEmpaquetar()">
           <div class="kpi-label">Por empaquetar</div>
-          <div class="kpi-value" id="ventas-empaquetar">—</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;">pedidos pagados</div>
+          <div class="kpi-value kpi-grande kpi-viejo" id="ventas-empaquetar">···</div>
+          <div class="kpi-act" id="ventas-empaquetar-sub"></div>
         </div>
       </div>
       <div class="chart-wrap hidden" id="chart-wrap">
@@ -1458,20 +1464,39 @@
   const STORAGE_VENTAS_MES_KEY = "hechizo_ventas_mes";
   let ventasMes = (() => { try { return JSON.parse(localStorage.getItem(STORAGE_VENTAS_MES_KEY) || "null"); } catch (e) { return null; } })();
 
+  // Hasta que llega el dato de esta apertura, el número guardado se ve apagado y abajo
+  // dice "actualizando…"; cuando llega, se enciende.
+  let ventasMesFresco = { mes: false, emp: false };
+  function marcarVentasMesViejo() { ventasMesFresco = { mes: false, emp: false }; renderVentasMes(); }
+
   function renderVentasMes() {
     const elT = document.getElementById("ventas-mes-total"), elC = document.getElementById("ventas-mes-cant");
-    const elE = document.getElementById("ventas-empaquetar");
-    if (!elT || !ventasMes) return;
+    const elE = document.getElementById("ventas-empaquetar"), elS = document.getElementById("ventas-empaquetar-sub");
+    if (!elT) return;
     const ahoraAR = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
     const mesHoy = `${ahoraAR.getFullYear()}-${String(ahoraAR.getMonth() + 1).padStart(2, "0")}`;
-    if (ventasMes.mes && ventasMes.mes.mes === mesHoy) {
-      elT.textContent = fmt(ventasMes.mes.total);
-      elC.textContent = ventasMes.mes.cantidad + " pedidos pagados";
-    }
-    if (ventasMes.por_empaquetar != null) {
-      elE.textContent = ventasMes.por_empaquetar;
-      elE.style.color = ventasMes.por_empaquetar > 0 ? "#f59e0b" : "";
-    }
+    const m = ventasMes?.mes?.mes === mesHoy ? ventasMes.mes : null;
+    const sub = (el, fresco, txt) => {
+      el.className = "kpi-act" + (fresco ? "" : " puntitos");
+      el.textContent = fresco ? txt : "actualizando";
+    };
+    elT.textContent = m ? fmt(m.total) : "···";
+    elT.classList.toggle("kpi-viejo", !ventasMesFresco.mes);
+    sub(elC, ventasMesFresco.mes && m, m ? m.cantidad + " pedidos pagados" : "");
+    const n = ventasMes?.por_empaquetar;
+    elE.textContent = n != null ? n : "···";
+    elE.style.color = n > 0 ? "#f59e0b" : "";
+    elE.classList.toggle("kpi-viejo", !ventasMesFresco.emp);
+    sub(elS, ventasMesFresco.emp && n != null, "pedidos pagados");
+  }
+
+  // /ventas ya trae "ventas del mes" (lo guardado hasta ayer en el servidor + hoy)
+  function aplicarMesDeVentas(mes) {
+    if (!mes) return;
+    ventasMes = { ...(ventasMes || {}), mes };
+    ventasMesFresco.mes = true;
+    try { localStorage.setItem(STORAGE_VENTAS_MES_KEY, JSON.stringify(ventasMes)); } catch (e) {}
+    renderVentasMes();
   }
 
   // Toca "Por empaquetar" → Resultados, vista de estado de entrega, tema Sin empaquetar
@@ -1495,12 +1520,14 @@
     // Trae todo el mes de TiendaNube (~2-3 s, lo más lento) y, aparte, los pedidos por
     // empaquetar (~1 s). Van en paralelo con /ventas y cada tarjeta se llena cuando llega lo suyo.
     if (!VENTAS_MES_URL || VENTAS_MES_URL.includes("TU_RAILWAY")) return;
+    marcarVentasMesViejo();
     const guardarMes = () => { try { localStorage.setItem(STORAGE_VENTAS_MES_KEY, JSON.stringify(ventasMes)); } catch (e) {} };
     const emp = fetchConClave(VENTAS_MES_URL.replace("/ventas/mes", "/ventas/empaquetar") + "?t=" + Date.now(), { cache: "no-store" })
       .then(r => r.ok ? r.json() : null)
       .then(j => {
         if (!j?.ok) return;
         ventasMes = { ...(ventasMes || {}), por_empaquetar: j.por_empaquetar };
+        ventasMesFresco.emp = true;
         guardarMes();
         renderVentasMes();
       }).catch(() => {});
@@ -1509,6 +1536,7 @@
       const rj = rr.ok ? await rr.json() : null;
       if (!rj?.ok) return;
       ventasMes = { ...(ventasMes || {}), mes: rj.mes || null };
+      ventasMesFresco.mes = true;
       guardarMes();
       renderVentasMes();
       if (ventasData) {
@@ -1569,6 +1597,7 @@
 
   // Pisa hoy/ayer con lo que devuelve TiendaNube (hechizo-ventas-service /ventas).
   function aplicarVentasTN(rj) {
+    aplicarMesDeVentas(rj.mes);
     if (!ventasData) ventasData = { pendientes_mes: null, diasRecientes: null };
     ventasData.hoy  = rj.hoy;
     ventasData.ayer = rj.ayer;
