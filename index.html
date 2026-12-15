@@ -35,7 +35,7 @@
     body.light .ventas-sub { color: #6b4f63; }
     body.light .breakdown-detail { background: rgba(142,59,120,.05); }
     body.light .detail-row { border-bottom-color: rgba(142,59,120,.08); }
-    body.light #ventas-hoy-pendiente, body.light #ventas-ayer-pendiente { color: #a8660a !important; }
+    body.light #ventas-hoy-pendiente { color: #a8660a !important; }
     .theme-btn { background:transparent; border:1px solid var(--border); border-radius:20px; padding:4px 10px; font-size:12px; color:var(--muted); cursor:pointer; font-family:"DM Sans",sans-serif; transition:all .2s; -webkit-tap-highlight-color:transparent; margin-left:auto; }
     body { font-family: "DM Sans", sans-serif; background: var(--bg); color: var(--text); min-height: 100dvh; display: flex; flex-direction: column; }
     header { padding: calc(env(safe-area-inset-top,0px) + 20px) 20px 0; background: var(--bg); position:sticky; top:0; z-index:10; }
@@ -345,15 +345,14 @@
       </div>
       <div class="kpi-row">
         <div class="kpi-card">
-          <div class="kpi-label">Ayer</div>
-          <div class="kpi-value" id="ventas-ayer-total">—</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;" id="ventas-ayer-cant"></div>
-          <div style="font-size:11px;color:#f59e0b;margin-top:2px;" id="ventas-ayer-pendiente" class="pend-link" onclick="abrirPendientes()"></div>
+          <div class="kpi-label">Ventas del mes</div>
+          <div class="kpi-value" id="ventas-mes-total">—</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px;" id="ventas-mes-cant"></div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Variación</div>
-          <div class="kpi-value" id="ventas-variacion">—</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px;">hoy vs ayer</div>
+        <div class="kpi-card" style="cursor:pointer;" onclick="verPorEmpaquetar()">
+          <div class="kpi-label">Por empaquetar</div>
+          <div class="kpi-value" id="ventas-empaquetar">—</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px;">pedidos pagados</div>
         </div>
       </div>
       <div class="chart-wrap hidden" id="chart-wrap">
@@ -1454,14 +1453,65 @@
     if (datosViejos) await refrescarVentas();  // tiene datos de hoy pero pasó 1h → refresca TiendaNube
   }
 
-  async function actualizarPendientesMes() {
-    // Trae todo el mes de TiendaNube — lento (~segundos). Se llama en paralelo
-    // con /ventas y pisa pendientes_mes cuando llega, sin bloquear nada.
+  // "Ventas del mes" y "Por empaquetar" (solapa Ventas): vienen de /ventas/mes y se guardan
+  // aparte en localStorage para mostrarlos al instante al abrir, aunque sean de ayer.
+  const STORAGE_VENTAS_MES_KEY = "hechizo_ventas_mes";
+  let ventasMes = (() => { try { return JSON.parse(localStorage.getItem(STORAGE_VENTAS_MES_KEY) || "null"); } catch (e) { return null; } })();
+
+  function renderVentasMes() {
+    const elT = document.getElementById("ventas-mes-total"), elC = document.getElementById("ventas-mes-cant");
+    const elE = document.getElementById("ventas-empaquetar");
+    if (!elT || !ventasMes) return;
+    const ahoraAR = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
+    const mesHoy = `${ahoraAR.getFullYear()}-${String(ahoraAR.getMonth() + 1).padStart(2, "0")}`;
+    if (ventasMes.mes && ventasMes.mes.mes === mesHoy) {
+      elT.textContent = fmt(ventasMes.mes.total);
+      elC.textContent = ventasMes.mes.cantidad + " pedidos pagados";
+    }
+    if (ventasMes.por_empaquetar != null) {
+      elE.textContent = ventasMes.por_empaquetar;
+      elE.style.color = ventasMes.por_empaquetar > 0 ? "#f59e0b" : "";
+    }
+  }
+
+  // Toca "Por empaquetar" → Resultados, vista de estado de entrega, tema Sin empaquetar
+  function verPorEmpaquetar() {
+    eoTema = "sin_empaquetar";
+    eoCelda = null;
+    switchTab("resultados");
+    if (vistaRes !== "estados") verVistaRes("estados");
+    else if (appData && periodoActivo) mostrar(periodoActivo);
+  }
+
+  let actualizarPendientesMesPromise = null;
+  function actualizarPendientesMes() {
+    if (!actualizarPendientesMesPromise) {
+      actualizarPendientesMesPromise = _actualizarPendientesMes().finally(() => { actualizarPendientesMesPromise = null; });
+    }
+    return actualizarPendientesMesPromise;
+  }
+
+  async function _actualizarPendientesMes() {
+    // Trae todo el mes de TiendaNube (~2-3 s, lo más lento) y, aparte, los pedidos por
+    // empaquetar (~1 s). Van en paralelo con /ventas y cada tarjeta se llena cuando llega lo suyo.
     if (!VENTAS_MES_URL || VENTAS_MES_URL.includes("TU_RAILWAY")) return;
+    const guardarMes = () => { try { localStorage.setItem(STORAGE_VENTAS_MES_KEY, JSON.stringify(ventasMes)); } catch (e) {} };
+    const emp = fetchConClave(VENTAS_MES_URL.replace("/ventas/mes", "/ventas/empaquetar") + "?t=" + Date.now(), { cache: "no-store" })
+      .then(r => r.ok ? r.json() : null)
+      .then(j => {
+        if (!j?.ok) return;
+        ventasMes = { ...(ventasMes || {}), por_empaquetar: j.por_empaquetar };
+        guardarMes();
+        renderVentasMes();
+      }).catch(() => {});
     try {
       const rr = await fetchConClave(VENTAS_MES_URL + "?t=" + Date.now(), { cache: "no-store" });
       const rj = rr.ok ? await rr.json() : null;
-      if (rj?.ok && ventasData) {
+      if (!rj?.ok) return;
+      ventasMes = { ...(ventasMes || {}), mes: rj.mes || null };
+      guardarMes();
+      renderVentasMes();
+      if (ventasData) {
         ventasData.pendientes_mes = rj.pendientes_mes || null;
         renderVentas(true);
         if (appData && periodoActivo) mostrar(periodoActivo);
@@ -1469,6 +1519,7 @@
     } catch (e) {
       // silencioso — no bloquea, se reintenta en el próximo refresh
     }
+    await emp;
   }
 
   // Al volver de segundo plano se disparan dos llamadas a la vez (visibilitychange +
@@ -1546,6 +1597,7 @@
   // tarda en despertar): "ventas de hoy" se pide apenas abre la app, sin esperar a nadie.
   async function ventasHoyRapido() {
     if (!VENTAS_URL || VENTAS_URL.includes("TU_RAILWAY")) return;
+    actualizarPendientesMes();  // mes + por empaquetar, en paralelo
     try {
       const rr = await fetchConClave(VENTAS_URL + "?t=" + Date.now(), { cache: "no-store" });
       const rj = rr.ok ? await rr.json() : null;
@@ -1579,8 +1631,7 @@
     if (!ventasData) {
       document.getElementById("ventas-hoy-total").textContent = "···";
       document.getElementById("ventas-hoy-cant").textContent = "cargando";
-      document.getElementById("ventas-ayer-total").textContent = "···";
-      document.getElementById("ventas-ayer-cant").textContent = "";
+      if (!ventasMes) document.getElementById("ventas-mes-total").textContent = "···";
     }
 
     ventasRefreshPromise = (async () => {
@@ -1705,8 +1756,6 @@
     const v = ventasData;
     document.getElementById("ventas-hoy-total").textContent = fmt(v.hoy.total);
     document.getElementById("ventas-hoy-cant").textContent = v.hoy.cantidad + " pedidos pagados";
-    document.getElementById("ventas-ayer-total").textContent = fmt(v.ayer.total);
-    document.getElementById("ventas-ayer-cant").textContent = v.ayer.cantidad + " pedidos";
     const pendHoyEl = document.getElementById("ventas-hoy-pendiente");
     if (pendHoyEl) {
       const ph = v.pendientes_hoy;
@@ -1714,22 +1763,7 @@
         ? ph.cantidad + " pendientes de pago · " + fmt(ph.total)
         : "";
     }
-    const pendAyerEl = document.getElementById("ventas-ayer-pendiente");
-    if (pendAyerEl) {
-      const pa = v.pendientes_ayer;
-      pendAyerEl.textContent = (pa && pa.cantidad > 0)
-        ? pa.cantidad + " pendientes · " + fmt(pa.total)
-        : "";
-    }
-
-    if (v.variacion !== null) {
-      const signo = v.variacion >= 0 ? "+" : "";
-      const cls = v.variacion >= 0 ? "variacion-pos" : "variacion-neg";
-      document.getElementById("ventas-variacion").innerHTML =
-        `<span class="${cls}">${signo}${v.variacion}%</span>`;
-    } else {
-      document.getElementById("ventas-variacion").textContent = "—";
-    }
+    renderVentasMes();
 
     document.getElementById("ventas-actualizado").textContent =
       v.actualizadoEn ? "Actualizado: " + fmtFechaReal(v.actualizadoEn) : "Actualizando...";
@@ -3869,6 +3903,7 @@
   }
 
   restaurarVentasLocal();
+  renderVentasMes();
   restaurarEstLocal();
   restaurarPnlLocal();
   ventasHoyRapido();
