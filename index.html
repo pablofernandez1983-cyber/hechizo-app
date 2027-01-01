@@ -44,9 +44,6 @@
     .brand-name { font-family: "DM Serif Display", serif; font-size: 20px; color: var(--text); }
     .brand-sub { font-size: 11px; color: var(--muted); letter-spacing: 1.5px; text-transform: uppercase; margin-left: 46px; }
     .tabs-wrap { padding: 16px 20px 0; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
-    .anio-wrap { padding:16px 20px 0; display:flex; gap:8px; }
-    .anio-wrap .tab { flex:1; font-size:15px; font-weight:600; }
-    .anio-wrap:not(.hidden) + .tabs-wrap { padding-top:10px; }
     .tabs-wrap::-webkit-scrollbar { display: none; }
     .tab { flex-shrink:0; padding:6px 14px; border-radius:20px; font-size:13px; color:var(--muted); border:1px solid var(--border); background:transparent; cursor:pointer; transition:all .2s; -webkit-tap-highlight-color:transparent; }
     .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:500; }
@@ -343,7 +340,6 @@
       <iframe id="avisos-frame" class="hidden" title="Avisos de stock"></iframe>
     </div>
     <div id="panel-resultados" class="hidden">
-      <div class="anio-wrap hidden" id="anio-tabs"></div>
       <div class="tabs-wrap" id="tabs"></div>
       <main id="main-content"></main>
     </div>
@@ -2535,29 +2531,35 @@
 
   const anioDe = p => parseInt(String(p).split(/[,.]/)[0], 10);
 
-  // Cambia de año en Resultados: va al último mes con datos de ese año y abre su trimestre.
-  function elegirAnio(anio) {
-    if (anio === anioDe(periodoActivo)) return;
-    const meses = appData.periodos.filter(p => anioDe(p) === anio && !appData.periodosFuturos.has(p));
-    if (!meses.length) return;
-    const ultimo = meses[meses.length - 1];
-    _colapsadosQ.delete(`${anio}-${Math.ceil(parseInt(String(ultimo).split(/[,.]/)[1], 10) / 3)}`);
-    mostrar(ultimo);
+  // El año pasado va en un solo botón ("2026 ▶") adelante de los trimestres del año en curso.
+  // Se muestra durante el primer trimestre; desde abril desaparece.
+  let _anioPasadoAbierto = false;
+
+  function toggleAnioPasado(anio) {
+    _anioPasadoAbierto = !_anioPasadoAbierto;
+    // Al abrirlo va a su último mes, como hacen los trimestres
+    if (_anioPasadoAbierto && anioDe(periodoActivo) !== anio) {
+      const ultimo = appData.periodos.filter(p => anioDe(p) === anio).pop();
+      _colapsadosQ.delete(`${anio}-${Math.ceil(parseInt(String(ultimo).split(/[,.]/)[1], 10) / 3)}`);
+      mostrar(ultimo);
+      return;
+    }
+    renderTabs();
   }
 
   function renderTabs() {
     if (!appData) return;
-    const anioVisto = anioDe(periodoActivo);
-    const anios = [...new Set(appData.periodos.map(anioDe))];
-    const barraAnios = document.getElementById("anio-tabs");
-    barraAnios.classList.toggle("hidden", anios.length < 2);
-    barraAnios.innerHTML = anios.map(a =>
-      `<button class="tab${a === anioVisto ? " active" : ""}" onclick="elegirAnio(${a})">${a}</button>`).join("");
+    const ahoraAR = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Argentina/Buenos_Aires" }));
+    const anioHoy = ahoraAR.getFullYear();
+    const hayAnioHoy = appData.periodos.some(p => anioDe(p) === anioHoy);
+    const verPasado = ahoraAR.getMonth() < 3 || !hayAnioHoy;
+    const pasados = verPasado ? appData.periodos.filter(p => anioDe(p) < anioHoy) : [];
+    const visibles = [...(_anioPasadoAbierto ? pasados : []), ...appData.periodos.filter(p => anioDe(p) >= anioHoy)];
     const MESES_SHORT = ["","Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
 
-    // Agrupar en quarters, en orden, los periodos del año que se está viendo
+    // Agrupar en quarters, en orden
     const grupos = [];
-    for (const p of appData.periodos.filter(x => anioDe(x) === anioVisto)) {
+    for (const p of visibles) {
       const [a, m] = String(p).split(/[,.]/);
       const anio = parseInt(a, 10), mes = parseInt(m, 10), q = Math.ceil(mes / 3);
       const last = grupos[grupos.length - 1];
@@ -2565,7 +2567,14 @@
       else grupos.push({anio, q, periodos: [p]});
     }
 
-    const html = grupos.map(({anio, q, periodos}) => {
+    let btnPasado = "";
+    if (pasados.length) {
+      const a = anioDe(pasados[0]);
+      const cls = "q-btn" + (_anioPasadoAbierto ? " q-open" : "") + (pasados.includes(periodoActivo) ? " q-active" : "");
+      btnPasado = `<button class="${cls}" onclick="toggleAnioPasado(${a})">${a} ${_anioPasadoAbierto ? "▼" : "▶"}</button>`;
+    }
+
+    const html = btnPasado + grupos.map(({anio, q, periodos}) => {
       const key = `${anio}-${q}`;
       const collapsed = _colapsadosQ.has(key);
       const label = `Q${q} '${String(anio).slice(2)}`;
